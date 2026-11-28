@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.16"
+log "Version 0.2.17"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -12,15 +12,34 @@ DEBUG="$(jq -r '.debug' /data/options.json)"
 HOST_BUS="unix:path=/var/run/dbus/system_bus_socket"
 LOCAL_BUS="unix:path=/var/run/dbus-local/socket"
 
-log "1/5 D-Bus local (base system.conf Debian, prouvee fonctionnelle)..."
+log "1/5 D-Bus local (base system.conf Debian + drop-in politique)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
 rm -f /var/run/dbus-local/socket /var/run/dbus-local/pid /var/run/avahi-daemon/pid
 cp /usr/share/dbus-1/system.conf /etc/dbus-1/local-system.conf
 sed -i 's|<listen>.*</listen>|<listen>unix:path=/var/run/dbus-local/socket</listen>|' /etc/dbus-1/local-system.conf
 sed -i 's|<pidfile>.*</pidfile>|<pidfile>/var/run/dbus-local/pid</pidfile>|' /etc/dbus-1/local-system.conf 2>/dev/null || true
-POLICY='<policy user="root"><allow own="org.freedesktop.Avahi"/><allow own="org.freedesktop.Avahi.Server"/><allow own="org.freedesktop.Avahi.Client"/><allow send_destination="org.freedesktop.Avahi"/><allow send_destination="org.freedesktop.Avahi.Server"/><allow send_destination="org.freedesktop.Avahi.Client"/></policy><policy user="avahi"><allow own="org.freedesktop.Avahi"/><allow own="org.freedesktop.Avahi.Server"/><allow own="org.freedesktop.Avahi.Client"/><allow send_destination="org.freedesktop.Avahi"/><allow send_destination="org.freedesktop.Avahi.Server"/><allow send_destination="org.freedesktop.Avahi.Client"/></policy>'
-sed -i "s|</busconfig>|${POLICY}</busconfig>|" /etc/dbus-1/local-system.conf
-log "Injection politique : $(grep -c 'allow own' /etc/dbus-1/local-system.conf) regles own dans le fichier (attendu: 6)"
+cat > /etc/dbus-1/system.d/zz-phomemo-avahi.conf <<'XEOF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="root">
+    <allow own="org.freedesktop.Avahi"/>
+    <allow own="org.freedesktop.Avahi.Server"/>
+    <allow own="org.freedesktop.Avahi.Client"/>
+    <allow send_destination="org.freedesktop.Avahi"/>
+    <allow send_destination="org.freedesktop.Avahi.Server"/>
+    <allow send_destination="org.freedesktop.Avahi.Client"/>
+  </policy>
+  <policy user="avahi">
+    <allow own="org.freedesktop.Avahi"/>
+    <allow own="org.freedesktop.Avahi.Server"/>
+    <allow own="org.freedesktop.Avahi.Client"/>
+    <allow send_destination="org.freedesktop.Avahi"/>
+    <allow send_destination="org.freedesktop.Avahi.Server"/>
+    <allow send_destination="org.freedesktop.Avahi.Client"/>
+  </policy>
+</busconfig>
+XEOF
+log "Injection politique : $(grep -c 'allow own' /etc/dbus-1/system.d/zz-phomemo-avahi.conf) regles own dans le drop-in (attendu: 6)"
 nohup dbus-daemon --config-file=/etc/dbus-1/local-system.conf --fork > /var/log/dbus-local.log 2>&1 || true
 
 # === Attente ACTIVE du bus (probe rapide 5 s, jusqu'a ~2 min) ===
@@ -35,9 +54,7 @@ for i in $(seq 1 18); do
 done
 if [ "${BUS_OK}" != "1" ]; then
     log "AVERR D-Bus local ne repond pas. Log daemon : $(tail -5 /var/log/dbus-local.log 2>/dev/null | paste -sd ' ' -)"
-    log "Processus dbus : $(ps aux | grep -c '[d]bus-daemon') ; socket dir : $(ls /var/run/dbus-local/ 2>/dev/null | paste -sd ' ' -)"
     log "Test entropie : $(timeout 6 dd if=/dev/random of=/dev/null bs=1 count=1 >/dev/null 2>&1 && echo CRNG-OK || echo CRNG-BLOQUE) ; entropy_avail=$(cat /proc/sys/kernel/random/entropy_avail 2>/dev/null)"
-    log "Test nofork 8 s ; sortie daemon : $(timeout 8 dbus-daemon --config-file=/etc/dbus-1/local-system.conf --nopidfile --nofork >/tmp/dbus-nofork.log 2>&1; tail -3 /tmp/dbus-nofork.log 2>/dev/null | head -c 300)"
 fi
 
 log "2/5 Bluetooth (bus hote, pour BlueZ)..."
@@ -61,7 +78,7 @@ for attempt in 1 2 3; do
     log "AVERR Avahi tentative ${attempt} : $(tail -3 /var/log/avahi.log 2>/dev/null | paste -sd ' ' -)"
 done
 if [ "${AVAHI_OK}" = "1" ]; then
-    log "Avahi OK : $(grep -o 'dropping root privileges' /var/log/avahi.log | head -1 || true)"
+    log "Avahi OK"
 else
     log "AVERR Avahi ne demarre pas apres 3 tentatives. Processus avahi : $(ps aux | grep -c '[a]vahi-daemon')"
 fi
@@ -95,6 +112,23 @@ if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
 fi
 
 log "Serveur pret."
+log "Verification annonce AirPrint _ipp._tcp (jusqu'a 90 s)..."
+DNSSD_OK=0
+for i in $(seq 1 9); do
+    if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _ipp._tcp 2>/dev/null | grep -qi "phomemo"; then
+        DNSSD_OK=1
+        log "Annonce _ipp._tcp Phomemo vue par Avahi (essai ${i})"
+        break
+    fi
+    sleep 4
+done
+if [ "${DNSSD_OK}" != "1" ]; then
+    log "AVERR pas d annonce _ipp._tcp pour l imprimante. Lignes pappl pertinentes :"
+    grep -iE "dnssd|dns-sd|unable|error|register|airprint" /var/log/printer-app.log 2>/dev/null | tail -15 | head -c 1200
+    echo ""
+    log "Fin lignes pappl."
+fi
+
 log "=== Avahi startup log ==="
 sed -n '1,15p' /var/log/avahi.log 2>/dev/null || true
 log "=== Dump mDNS LAN (15 s) ==="
