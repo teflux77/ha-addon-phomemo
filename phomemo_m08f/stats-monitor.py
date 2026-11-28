@@ -18,7 +18,8 @@ import os
 import struct
 import sys
 import time
-import urllib.request
+import socket
+import urllib.request  # poussees capteurs HA uniquement
 
 PAPPL_HOST = "127.0.0.1"
 PAPPL_PORT = 8000
@@ -81,10 +82,15 @@ def _int_attr(name, value):
 # Variantes d encodage IPP a essayer dans l ordre. Le client officiel pappl
 # (libcups) envoie IPP 1.1 + requesting-user-name (tag NAME 0x42) : on le
 # reproduit en premier, puis 2.0, puis 2.0 sans user-name.
+# (version IPP, requesting-user-name, header Connection). None = pas de
+# header Connection, comme curl et le client libcups de pappl. La derniere
+# variante reproduit l ancien comportement urllib ("Connection: close").
 IPP_VARIANTS = [
-    ((1, 1), True),
-    ((2, 0), True),
-    ((2, 0), False),
+    ((1, 1), True, None),
+    ((2, 0), True, None),
+    ((2, 0), False, None),
+    ((2, 0), False, "keep-alive"),
+    ((2, 0), False, "close"),
 ]
 
 
@@ -132,29 +138,85 @@ def parse_attrs(data):
     return res
 
 
-def ipp_post(path, body):
-    """POST IPP. Retourne (data, http_code, ipp_status, status_message).
-
-    Ne leve jamais d exception reseau : les erreurs sont decrites dans le
-    retour, pour que la sonde puisse les journaliser telles quelles.
-    """
-    url = "http://%s:%d/%s" % (PAPPL_HOST, PAPPL_PORT, path)
-    req = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/ipp"}, method="POST"
-    )
-    data = b""
+def _read_chunked(sock, pre):
+    """Lit un corps HTTP en Transfer-Encoding: chunked (meilleur effort)."""
+    body = b""
+    buf = pre
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = resp.read()
-            http_code = resp.status
-    except urllib.error.HTTPError as e:
-        try:
-            data = e.read()
-        except Exception:
-            data = b""
-        http_code = e.code
+        while True:
+            while b"\r\n" not in buf:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    return body + buf
+                buf += chunk
+            line, buf = buf.split(b"\r\n", 1)
+            size = int(line.strip().split(b";")[0] or b"0", 16)
+            if size == 0:
+                return body
+            while len(buf) < size + 2:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    return body + buf
+                buf += chunk
+            body += buf[:size]
+            buf = buf[size + 2:]
+    except Exception:
+        return body
+
+
+def ipp_post(path, body, connection=None):
+    """POST IPP sur socket brut, headers minimaux (comme curl/libcups).
+
+    Retourne (data, http_code, ipp_status, status_message). Ne leve jamais
+    d exception reseau : les erreurs sont decrites dans le retour, pour que
+    la sonde puisse les journaliser telles quelles.
+    """
+    hdr = "POST /%s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/ipp\r\nContent-Length: %d\r\n" % (
+        path, PAPPL_HOST, PAPPL_PORT, len(body))
+    if connection:
+        hdr += "Connection: %s\r\n" % connection
+    hdr += "\r\n"
+    try:
+        sock = socket.create_connection((PAPPL_HOST, PAPPL_PORT), timeout=10)
     except Exception as e:
         return (b"", 0, 0, "%s" % e)
+    try:
+        sock.sendall(hdr.encode("ascii") + body)
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(65536)
+            if not chunk:
+                return (b"", 0, 0, "reponse vide")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        lines = head.split(b"\r\n")
+        parts = lines[0].decode("latin-1", "replace").split(" ", 2)
+        try:
+            http_code = int(parts[1])
+        except (ValueError, IndexError):
+            return (b"", 0, 0, "ligne de statut inattendue : %r" % lines[0])
+        headers = {}
+        for l in lines[1:]:
+            k, _, v = l.partition(b":")
+            headers[k.strip().lower()] = v.strip()
+        if headers.get(b"transfer-encoding", b"").lower() == b"chunked":
+            data = _read_chunked(sock, rest)
+        else:
+            clen = int(headers.get(b"content-length", b"0") or b"0")
+            data = rest
+            while len(data) < clen:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            data = data[:clen] if clen else data
+    except Exception as e:
+        return (b"", 0, 0, "%s" % e)
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
     ipp_status = struct.unpack(">H", data[2:4])[0] if len(data) >= 4 else 0xFFFF
     msg = ""
     for name, val in parse_attrs(data):
@@ -173,7 +235,7 @@ VT_NAME = 0x42
 
 def _base_attrs(path, variant):
     """Attributs operationnels standards (charset, langue, uri [+ user])."""
-    version, with_user = variant
+    version, with_user = variant[0], variant[1]
     attrs = [
         _attr(VT_CHARSET, "attributes-charset", "utf-8"),
         _attr(VT_NATLANG, "attributes-natural-language", "en"),
@@ -198,7 +260,7 @@ def get_printer_attributes(path, variant):
     for v in ("printer-state", "queued-job-count", "printer-up-time"):
         attrs.append(_attr(VT_KEYWORD, "requested-attributes", v))
     data, http_code, ipp_status, msg = ipp_post(
-        path, build_request(0x000B, attrs, version)
+        path, build_request(0x000B, attrs, version), variant[2]
     )
     d = {}
     for name, val in parse_attrs(_check(data, http_code, ipp_status, msg)):
@@ -214,7 +276,7 @@ def get_jobs(path, which, variant):
     for v in ("job-id", "job-state", "job-impressions-completed"):
         attrs.append(_attr(VT_KEYWORD, "requested-attributes", v))
     data, http_code, ipp_status, msg = ipp_post(
-        path, build_request(0x000A, attrs, version)
+        path, build_request(0x000A, attrs, version), variant[2]
     )
     data = _check(data, http_code, ipp_status, msg)
     jobs = {}
@@ -234,14 +296,21 @@ def discover_endpoint():
     """Essaye variantes x chemins, retourne (path, variant) ou (None, None)."""
     for p in CANDIDATE_PATHS:
         for variant in IPP_VARIANTS:
-            version, with_user = variant
+            version, with_user, connection = variant
             try:
                 get_printer_attributes(p, variant)
                 return (p, variant)
             except Exception as e:
                 log(
-                    "Sonde IPP /%s v%d.%d%s : %s"
-                    % (p or "(racine)", version[0], version[1], "+user" if with_user else "", e)
+                    "Sonde IPP /%s v%d.%d%s %s : %s"
+                    % (
+                        p or "(racine)",
+                        version[0],
+                        version[1],
+                        "+user" if with_user else "",
+                        connection or "sans-connection",
+                        e,
+                    )
                 )
                 continue
     return (None, None)
@@ -335,8 +404,14 @@ def main():
                     time.sleep(POLL_SECONDS)
                     continue
                 log(
-                    "Endpoint IPP pappl : /%s (IPP %d.%d%s)"
-                    % (path, variant[0][0], variant[0][1], "+user" if variant[1] else "")
+                    "Endpoint IPP pappl : /%s (IPP %d.%d%s, connection %s)"
+                    % (
+                        path,
+                        variant[0][0],
+                        variant[0][1],
+                        "+user" if variant[1] else "",
+                        variant[2] or "sans",
+                    )
                 )
             pr = get_printer_attributes(path, variant)
             done = get_jobs(path, "completed", variant)
