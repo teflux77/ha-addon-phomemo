@@ -18,6 +18,7 @@ RUN git clone --depth 1 https://github.com/PassionateBytes/phomemo-driver.git /t
     && rm -rf /tmp/phomemo \
     && phomemo-bridge --version && phomemo-printer-app --version
 
+COPY . /context
 COPY run.sh /
 RUN chmod a+x /run.sh
 
