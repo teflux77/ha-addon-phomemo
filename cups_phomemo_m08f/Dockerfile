@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libpappl-dev libcjson-dev libcups2-dev \
         bluez dbus avahi-daemon \
         python3 python3-pip \
-        procps sudo \
+        jq procps sudo \
     && rm -rf /var/lib/apt/lists/*
 
 RUN git clone --depth 1 https://github.com/PassionateBytes/phomemo-driver.git /tmp/phomemo \
