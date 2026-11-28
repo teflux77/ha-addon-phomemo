@@ -12,23 +12,23 @@ log() { echo "[phomemo-m08f] $*"; }
 log "1/5 D-Bus local (pour Avahi + serveur IPP)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
 rm -f /var/run/dbus-local/socket /var/run/avahi-daemon/pid
-cat > /etc/dbus-1/local-system.conf <<'EOF'
-<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <type>system</type>
-  <listen>unix:path=/var/run/dbus-local/socket</listen>
-  <policy context="default">
-    <allow send_destination="*"/>
-    <allow send_interface="*"/>
-    <allow send_type="*"/>
-    <allow own="*"/>
-    <allow receive_sender="*"/>
-  </policy>
-</busconfig>
-EOF
-dbus-daemon --config-file=/etc/dbus-1/local-system.conf --fork
+# Config systeme standard de Debian (politiques Avahi incluses), socket deplace
+cp /usr/share/dbus-1/system.conf /etc/dbus-1/local-system.conf
+sed -i 's|<listen>.*</listen>|<listen>unix:path=/var/run/dbus-local/socket</listen>|' /etc/dbus-1/local-system.conf
+sed -i 's|<pidfile>.*</pidfile>|<pidfile>/var/run/dbus-local/pid</pidfile>|' /etc/dbus-1/local-system.conf 2>/dev/null || true
+nohup dbus-daemon --config-file=/etc/dbus-1/local-system.conf --fork > /var/log/dbus-local.log 2>&1 || true
+sleep 1
 LOCAL_BUS="unix:path=/var/run/dbus-local/socket"
+if [ -S /var/run/dbus-local/socket ]; then
+    log "D-Bus local demarre"
+else
+    log "AVERR D-Bus local ne demarre pas : $(tail -3 /var/log/dbus-local.log 2>/dev/null | tr '\n' ' ')"
+fi
+if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames >/tmp/dbus-test.log 2>&1; then
+    log "D-Bus local repond : $(grep -c string /tmp/dbus-test.log) noms"
+else
+    log "AVERR D-Bus local ne repond pas : $(tail -2 /tmp/dbus-test.log 2>/dev/null | tr '\n' ' ')"
+fi
 
 log "2/5 Bluetooth (bus hote, pour BlueZ)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
