@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.22"
+log "Version 0.2.23"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -59,33 +59,7 @@ log "2/5 Bluetooth (bus hote, pour BlueZ)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
     || DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" hciconfig hci0 up 2>/dev/null || true
 
-log "3/5 Avahi (bus local)..."
-sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
-AVAHI_OK=0
-for attempt in 1 2 3; do
-    rm -f /var/log/avahi.log /var/run/avahi-daemon/pid
-    DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup avahi-daemon > /var/log/avahi.log 2>&1 &
-    for i in $(seq 1 8); do
-        if grep -q "Server startup complete" /var/log/avahi.log 2>/dev/null; then
-            AVAHI_OK=1
-            break
-        fi
-        sleep 2
-    done
-    if [ "${AVAHI_OK}" = "1" ]; then break; fi
-    log "AVERR Avahi tentative ${attempt} : $(tail -3 /var/log/avahi.log 2>/dev/null | paste -sd ' ' -)"
-done
-if [ "${AVAHI_OK}" = "1" ]; then
-    log "Avahi OK"
-else
-    log "AVERR Avahi ne demarre pas apres 3 tentatives."
-fi
-
-log "4/5 Bridge BLE (bus hote)..."
-DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup phomemo-bridge server > /var/log/phomemo-bridge.log 2>&1 &
-sleep 3
-
-log "5/5 Serveur IPP (bus local)..."
+log "3/5 Serveur IPP (bus local)..."
 if [ "${DEBUG}" = "true" ]; then
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
@@ -94,32 +68,21 @@ fi
 SERVER_PID=$!
 sleep 5
 
-log "Creation/verification imprimante (veritable signature AirPrint)..."
+# --- Creation de l imprimante puis ecriture du service statique AVANT Avahi ---
+PRINTER_NAME_U="$(echo "${PRINTER_NAME}" | tr ' ' '_')"
+mkdir -p /etc/avahi/services
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
-PRINTER_NAME_U="$(echo "${PRINTER_NAME}" | tr ' ' '_')"
-    (
-        n=0
-        while true; do
-            n=$((n+1))
-            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _ipp._tcp 2>/dev/null | grep -qi phomemo; then
-                echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_ipp._tcp vue par Avahi, cycle ${n})"
-                break
-            fi
-            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _universal._sub._ipp._tcp 2>/dev/null | grep -qi phomemo; then
-                echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_universal vue par Avahi, cycle ${n})"
-                break
-            fi
-            DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
-                -v "phomemo://${MAC_DASHES}?model=m08f" > /tmp/add.log 2>&1 || true
-            # Publication statique AirPrint via fichier de service Avahi
-            # (le pappl installe n enregistre pas le DNS-SD de l imprimante creee a chaud)
-            if [ ! -f /etc/avahi/services/airprint-phomemo.service ]; then
-                PORT=$(ss -tlnp 2>/dev/null | grep phomemo-printer-app | head -1 | sed -n 's/.*:\([0-9][0-9]*\) .*/\1/p')
-                [ -z "${PORT}" ] && PORT=631
-                IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-                mkdir -p /etc/avahi/services
-                cat > /etc/avahi/services/airprint-phomemo.service <<EOF
+    DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
+        -v "phomemo://${MAC_DASHES}?model=m08f" > /tmp/add.log 2>&1 || true
+    log "Creation imprimante : $(tail -2 /tmp/add.log 2>/dev/null | paste -sd ' ' - | head -c 300)"
+else
+    log "AVERR printer_mac non defini dans les options de l app."
+fi
+PORT=$(ss -tlnp 2>/dev/null | grep phomemo-printer-app | head -1 | sed -n 's/.*:\([0-9][0-9]*\) .*/\1/p')
+[ -z "${PORT}" ] && PORT=631
+IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+cat > /etc/avahi/services/airprint-phomemo.service <<EOF
 <?xml version="1.0" standalone='no'?>
 <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
 <service-group>
@@ -150,38 +113,58 @@ PRINTER_NAME_U="$(echo "${PRINTER_NAME}" | tr ' ' '_')"
   </service>
 </service-group>
 EOF
-                echo "[phomemo-m08f] Service AirPrint statique publie : port ${PORT}, ip ${IP}"
-                # Redemarrage complet d Avahi : un demarrage charge toujours /etc/avahi/services
-                killall avahi-daemon 2>/dev/null || true
-                sleep 2
-                rm -f /var/log/avahi.log /var/run/avahi-daemon/pid
-                AVAHI2_OK=0
-                for i in 1 2 3 4 5 6 7 8 9 10; do
-                    DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup avahi-daemon > /var/log/avahi.log 2>&1 &
-                    sleep 1
-                    if grep -q "Server startup complete" /var/log/avahi.log 2>/dev/null; then
-                        AVAHI2_OK=1
-                        break
-                    fi
-                    killall avahi-daemon 2>/dev/null || true
-                    sleep 1
-                done
-                if [ "${AVAHI2_OK}" = "1" ]; then
-                    echo "[phomemo-m08f] Avahi relance (tentative ${i}) et pret. Journal avahi :"
-                    tail -12 /var/log/avahi.log 2>/dev/null | sed 's/^/[phomemo-m08f] avahi> /'
-                else
-                    echo "[phomemo-m08f] AVERR Avahi ne redemarre pas : $(tail -6 /var/log/avahi.log 2>/dev/null | paste -sd ' ' - | head -c 400)"
-                fi
+log "Service AirPrint statique ecrit (port ${PORT}, ip ${IP}) avant demarrage Avahi."
+
+log "4/5 Avahi (bus local, charge /etc/avahi/services au demarrage)..."
+sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
+AVAHI_OK=0
+for attempt in 1 2 3; do
+    rm -f /var/log/avahi.log /var/run/avahi-daemon/pid
+    DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup avahi-daemon > /var/log/avahi.log 2>&1 &
+    for i in $(seq 1 8); do
+        if grep -q "Server startup complete" /var/log/avahi.log 2>/dev/null; then
+            AVAHI_OK=1
+            break
+        fi
+        sleep 2
+    done
+    if [ "${AVAHI_OK}" = "1" ]; then break; fi
+    log "AVERR Avahi tentative ${attempt} : $(tail -3 /var/log/avahi.log 2>/dev/null | paste -sd ' ' -)"
+done
+if [ "${AVAHI_OK}" = "1" ]; then
+    log "Avahi OK. Fichiers de service charges : $(grep -c 'Loading service file' /var/log/avahi.log 2>/dev/null)"
+    grep 'Loading service file' /var/log/avahi.log 2>/dev/null | sed 's/^/[phomemo-m08f] avahi> /' || true
+else
+    log "AVERR Avahi ne demarre pas apres 3 tentatives."
+fi
+
+log "5/5 Bridge BLE (bus hote)..."
+DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup phomemo-bridge server > /var/log/phomemo-bridge.log 2>&1 &
+sleep 3
+
+log "Verification annonce AirPrint..."
+if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
+    (
+        n=0
+        while true; do
+            n=$((n+1))
+            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _ipp._tcp 2>/dev/null | grep -qi phomemo; then
+                echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_ipp._tcp vue par Avahi, cycle ${n})"
+                break
             fi
-            if [ "${n}" = "1" ] || [ "${n}" = "3" ] || [ "${n}" = "6" ]; then
-                echo "[phomemo-m08f] add (cycle ${n}) : $(tail -2 /tmp/add.log 2>/dev/null | paste -sd ' ' - | head -c 300)"
-                echo "[phomemo-m08f] serveur (cycle ${n}) : $(grep -iE 'unable|error|dnssd|dns-sd|register|printer' /var/log/printer-app.log 2>/dev/null | tail -4 | paste -sd ' ' - | head -c 400)"
+            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _universal._sub._ipp._tcp 2>/dev/null | grep -qi phomemo; then
+                echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_universal vue par Avahi, cycle ${n})"
+                break
+            fi
+            if [ ! -f /etc/avahi/services/airprint-phomemo.service ]; then
+                echo "[phomemo-m08f] AVERR fichier service statique absent en cycle ${n}"
+            fi
+            if [ "${n}" = "2" ] || [ "${n}" = "5" ] || [ "${n}" = "10" ]; then
+                echo "[phomemo-m08f] diag (cycle ${n}) : $(tail -4 /var/log/avahi.log 2>/dev/null | paste -sd ' ' - | head -c 400)"
             fi
             sleep 15
         done
     ) &
-else
-    log "AVERR printer_mac non defini dans les options de l app."
 fi
 
 log "Serveur pret."
