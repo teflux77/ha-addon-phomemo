@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.18"
+log "Version 0.2.19"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -78,7 +78,7 @@ done
 if [ "${AVAHI_OK}" = "1" ]; then
     log "Avahi OK"
 else
-    log "AVERR Avahi ne demarre pas apres 3 tentatives. Processus avahi : $(ps aux | grep -c '[a]vahi-daemon')"
+    log "AVERR Avahi ne demarre pas apres 3 tentatives."
 fi
 
 log "4/5 Bridge BLE (bus hote)..."
@@ -86,7 +86,6 @@ DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup phomemo-bridge server > /var/log/pho
 sleep 3
 
 log "5/5 Serveur IPP (bus local)..."
-rm -f /var/log/printer-app.log
 if [ "${DEBUG}" = "true" ]; then
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
@@ -95,47 +94,35 @@ fi
 SERVER_PID=$!
 sleep 5
 
-log "Sonde serveur : pid ${SERVER_PID} vivant=$(ps -p ${SERVER_PID} > /dev/null 2>&1 && echo oui || echo NON)"
-log "Processus printer-app (tous) : $(ps aux | grep '[p]homemo-printer-app' | wc -l)"
-log "Ports 631/8000 : $(ss -tlnp 2>/dev/null | grep -E ':631 |:8000 ' | paste -sd ' ' -)"
-log "Sockets pappl : $(ls /run /run/user 2>/dev/null | grep -i -E 'phomemo|sock' | paste -sd ' ' -)"
-log "=== 30 premieres lignes du log du serveur ==="
-head -30 /var/log/printer-app.log 2>/dev/null | sed 's/^/[phomemo-m08f] SRV /' || true
-log "=== fin log serveur ==="
-
+log "Creation/verification imprimante (veritable signature AirPrint)..."
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
     (
+        n=0
         while true; do
-            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app printers 2>/dev/null | grep -qi "m08f"; then
-                echo "[phomemo-m08f] Imprimante enregistree et annoncee : ${PRINTER_NAME} (${PRINTER_MAC})"
+            n=$((n+1))
+            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _ipp._tcp 2>/dev/null | grep -qi phomemo; then
+                echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_ipp._tcp vue par Avahi, cycle ${n})"
+                break
+            fi
+            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _universal._sub._ipp._tcp 2>/dev/null | grep -qi phomemo; then
+                echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_universal vue par Avahi, cycle ${n})"
                 break
             fi
             DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
-                -v "phomemo://${MAC_DASHES}?model=m08f" >/dev/null 2>&1 || true
-            sleep 30
+                -v "phomemo://${MAC_DASHES}?model=m08f" > /tmp/add.log 2>&1 || true
+            if [ "${n}" = "1" ] || [ "${n}" = "3" ] || [ "${n}" = "6" ]; then
+                echo "[phomemo-m08f] add (cycle ${n}) : $(tail -2 /tmp/add.log 2>/dev/null | paste -sd ' ' - | head -c 300)"
+                echo "[phomemo-m08f] serveur (cycle ${n}) : $(grep -iE 'unable|error|dnssd|dns-sd|register|printer' /var/log/printer-app.log 2>/dev/null | tail -4 | paste -sd ' ' - | head -c 400)"
+            fi
+            sleep 15
         done
     ) &
+else
+    log "AVERR printer_mac non defini dans les options de l app."
 fi
 
 log "Serveur pret."
-log "Verification annonce AirPrint _ipp._tcp (jusqu'a 90 s)..."
-DNSSD_OK=0
-for i in $(seq 1 9); do
-    if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _ipp._tcp 2>/dev/null | grep -qi "phomemo"; then
-        DNSSD_OK=1
-        log "Annonce _ipp._tcp Phomemo vue par Avahi (essai ${i})"
-        break
-    fi
-    sleep 4
-done
-if [ "${DNSSD_OK}" != "1" ]; then
-    log "AVERR pas d annonce _ipp._tcp. Dernieres lignes du log serveur :"
-    tail -25 /var/log/printer-app.log 2>/dev/null | sed 's/^/[phomemo-m08f] TAIL /' | head -c 2500
-    echo ""
-    log "Fin log serveur."
-fi
-
 log "=== Avahi startup log ==="
 sed -n '1,15p' /var/log/avahi.log 2>/dev/null || true
 log "=== Dump mDNS LAN (15 s) ==="
