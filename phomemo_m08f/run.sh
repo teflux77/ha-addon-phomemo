@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.21"
+log "Version 0.2.22"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -151,14 +151,27 @@ PRINTER_NAME_U="$(echo "${PRINTER_NAME}" | tr ' ' '_')"
 </service-group>
 EOF
                 echo "[phomemo-m08f] Service AirPrint statique publie : port ${PORT}, ip ${IP}"
-                # Redemarrage complet d Avahi : un SIGHUP ne recharge pas de facon fiable,
-                # un demarrage charge toujours les fichiers de /etc/avahi/services
+                # Redemarrage complet d Avahi : un demarrage charge toujours /etc/avahi/services
                 killall avahi-daemon 2>/dev/null || true
-                sleep 1
+                sleep 2
                 rm -f /var/log/avahi.log /var/run/avahi-daemon/pid
-                DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup avahi-daemon > /var/log/avahi.log 2>&1 &
-                sleep 3
-                echo "[phomemo-m08f] Rechargement Avahi : $(grep -iE 'loading|error|startup|serv' /var/log/avahi.log 2>/dev/null | tail -8 | paste -sd ' ' - | head -c 500)"
+                AVAHI2_OK=0
+                for i in 1 2 3 4 5 6 7 8 9 10; do
+                    DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup avahi-daemon > /var/log/avahi.log 2>&1 &
+                    sleep 1
+                    if grep -q "Server startup complete" /var/log/avahi.log 2>/dev/null; then
+                        AVAHI2_OK=1
+                        break
+                    fi
+                    killall avahi-daemon 2>/dev/null || true
+                    sleep 1
+                done
+                if [ "${AVAHI2_OK}" = "1" ]; then
+                    echo "[phomemo-m08f] Avahi relance (tentative ${i}) et pret. Journal avahi :"
+                    tail -12 /var/log/avahi.log 2>/dev/null | sed 's/^/[phomemo-m08f] avahi> /'
+                else
+                    echo "[phomemo-m08f] AVERR Avahi ne redemarre pas : $(tail -6 /var/log/avahi.log 2>/dev/null | paste -sd ' ' - | head -c 400)"
+                fi
             fi
             if [ "${n}" = "1" ] || [ "${n}" = "3" ] || [ "${n}" = "6" ]; then
                 echo "[phomemo-m08f] add (cycle ${n}) : $(tail -2 /tmp/add.log 2>/dev/null | paste -sd ' ' - | head -c 300)"
