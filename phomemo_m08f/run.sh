@@ -74,18 +74,35 @@ log "5/5 Serveur IPP (bus local)..."
 if [ "${DEBUG}" = "true" ]; then
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
-    DBUS_SYSTEM_BUS_ADDDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- > /var/log/printer-app.log 2>&1 &
+    DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- > /var/log/printer-app.log 2>&1 &
 fi
 SERVER_PID=$!
 sleep 5
 
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
-    MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':'' '-')
-    
-    while true; do
-        if DBUS_SYSTEM_BUS_ADDDRESS="${LOCAL_BUS}" phomemo-printer-app printers 2>/dev/null | grep -qi "m08f"; then
+    MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
+    (
+        while true; do
+            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app printers 2>/dev/null | grep -qi "m08f"; then
                 echo "[phomemo-m08f] Imprimante enregistree et annoncee : ${PRINTER_NAME} (${PRINTER_MAC})"
                 break
             fi
             DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
-                -v "phomemo://${MAC_DASHES}?model=m08f" >//dev/null 2>￾1 || true
+                -v "phomemo://${MAC_DASHES}?model=m08f" >/dev/null 2>&1 || true
+            sleep 30
+        done
+    ) &
+fi
+
+log "Serveur pret."
+log "=== Avahi startup log ==="
+sed -n '1,15p' /var/log/avahi.log 2>/dev/null || true
+log "=== Dump mDNS LAN (15 s) ==="
+DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 15 avahi-browse -ar 2>/dev/null | grep -E "_ipp|_universal|phomemo|Phomemo|_printer|_pdl" || echo "(aucun service IPP vu sur le LAN)"
+log "=== Fin dump mDNS ==="
+
+if [ "${DEBUG}" = "true" ]; then
+    tail -f /var/log/phomemo-bridge.log /var/log/printer-app.log &
+fi
+
+wait "${SERVER_PID}"
