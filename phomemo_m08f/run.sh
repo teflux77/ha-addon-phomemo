@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.31"
+log "Version 0.2.32"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -120,6 +120,9 @@ else
 fi
 
 log "5/7 Ingress HA (nginx + reecriture des chemins de l interface web pappl)..."
+# set -e est actif : tout curl qui echoue (connexion refusee, DNS absent) tuerait le
+# script ici. On desactive le temps de la sonde API Supervisor, on reactive ensuite.
+set +e
 
 # Recuperation du point d entree ingress de cette app via l API Supervisor officielle
 INGRESS_ENTRY=""
@@ -146,6 +149,7 @@ if [ -z "${INGRESS_ENTRY}" ] && [ -n "${SUPERVISOR_TOKEN}" ]; then
 else
     [ -z "${INGRESS_ENTRY}" ] && [ -z "${SUPERVISOR_TOKEN}" ] && log "AVERR pas de token Supervisor (hassio_api ?)"
 fi
+set -e
 if [ -n "${INGRESS_ENTRY}" ]; then
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/*default*
     cat > /etc/nginx/conf.d/phomemo-ingress.conf <<XNGXEOF
