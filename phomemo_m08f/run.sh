@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.40"
+log "Version 0.2.41"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -11,6 +11,22 @@ DEBUG="$(jq -r '.debug' /data/options.json)"
 
 HOST_BUS="unix:path=/var/run/dbus/system_bus_socket"
 LOCAL_BUS="unix:path=/var/run/dbus-local/socket"
+
+# Diagnostics plantage (0.2.41) : core dumps actives au cas ou le process
+# resegfaulte (exit 139 vu sur 0.2.37/0.2.40). Best effort : sur HAOS le
+# core_pattern est souvent une pipe systemd-coredump non modifiable depuis
+# le conteneur, on le journalise pour savoir ou en est.
+ulimit -c unlimited 2>/dev/null || true
+mkdir -p /data/cores 2>/dev/null || true
+if [ -w /proc/sys/kernel/core_pattern ]; then
+    if echo '/data/cores/core.%p' > /proc/sys/kernel/core_pattern 2>/dev/null; then
+        log "Core dumps actifs : /data/cores"
+    else
+        log "AVERR ecriture core_pattern impossible"
+    fi
+else
+    log "Info core_pattern non modifiable : $(cat /proc/sys/kernel/core_pattern 2>/dev/null)"
+fi
 
 log "1/7 D-Bus local (base system.conf Debian + drop-in politique)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
@@ -107,6 +123,31 @@ else
 fi
 SERVER_PID=$!
 sleep 5
+
+# Watchdog interne (0.2.41) : si pappl (port 8000) ne repond plus a deux sondes
+# consecutives, on le tue : run.sh attend SERVER_PID, donc le conteneur s arrete
+# et le Supervisor le relance. Un process fige ne meurt pas tout seul et le
+# watchdog HTTP du Supervisor peut continuer a voir la socket repondre.
+(
+    fails=0
+    sleep 90
+    while true; do
+        CODE=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ 2>/dev/null || echo 000)
+        if [ "${CODE}" = "000" ]; then
+            fails=$((fails+1))
+            echo "[phomemo-m08f] AVERR sonde pappl : pas de reponse (essai ${fails}/2)"
+            if [ "${fails}" -ge 2 ]; then
+                echo "[phomemo-m08f] AVERR pappl fige, redemarrage force (core dump si possible)"
+                kill -9 "${SERVER_PID}" 2>/dev/null || true
+                exit 0
+            fi
+            sleep 30
+        else
+            fails=0
+            sleep 60
+        fi
+    done
+) &
 
 # Creation de l imprimante avant le demarrage d Avahi (pappl reessaie l enregistrement
 # DNS-SD tant qu Avahi n est pas pret, puis l annonce avec ses sous-types AirPrint)
