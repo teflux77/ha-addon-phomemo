@@ -1,4 +1,4 @@
-ARG BUILD_FROM=debian:trixie-slim
+ARG BUILD_FROM=docker.io/library/debian:trixie-slim
 FROM ${BUILD_FROM}
 
 ENV DEBIAN_FRONTEND=noninteractive

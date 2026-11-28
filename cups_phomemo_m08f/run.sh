@@ -28,18 +28,34 @@ log "4/4 Bridge BLE + serveur IPP..."
 nohup phomemo-bridge server > /var/log/phomemo-bridge.log 2>&1 &
 sleep 3
 
-# Enregistre l'imprimante si elle n'est pas déjà connue
+if [ "${DEBUG}" = "true" ]; then
+    nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
+else
+    nohup phomemo-printer-app server -o log-file=- > /var/log/printer-app.log 2>&1 &
+fi
+SERVER_PID=$!
+sleep 5
+
+# Surveillance : enregistre l'imprimante des qu'elle est vue, meme si elle
+# etait eteinte au demarrage. Boucle sans fin, silencieuse une fois reussie.
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
-    phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
-        -v "phomemo://${MAC_DASHES}?model=m08f" 2>/dev/null \
-      && log "Imprimante enregistree : ${PRINTER_NAME} (${PRINTER_MAC})" \
-      || log "Enregistrement saute (deja connue ou hors portee)"
+    (
+        while true; do
+            if phomemo-printer-app printers 2>/dev/null | grep -qi "m08f"; then
+                echo "[phomemo-m08f] Imprimante enregistree et annoncee : ${PRINTER_NAME} (${PRINTER_MAC})"
+                break
+            fi
+            phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
+                -v "phomemo://${MAC_DASHES}?model=m08f" >/dev/null 2>&1 || true
+            sleep 30
+        done
+    ) &
 fi
 
-log "Demarrage du serveur IPP (AirPrint)..."
+log "Serveur pret. AirPrint suit dans ~1 min (des que l'imprimante est vue)."
 if [ "${DEBUG}" = "true" ]; then
-    exec phomemo-printer-app server -o log-file=- -o log-level=debug
-else
-    exec phomemo-printer-app server -o log-file=-
+    tail -f /var/log/phomemo-bridge.log /var/log/printer-app.log &
 fi
+
+wait "${SERVER_PID}"
