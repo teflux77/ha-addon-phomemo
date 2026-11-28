@@ -1,4 +1,4 @@
 build_from:
-  amd64: debian:trixie-slim
+  amd64: docker.io/library/debian:trixie-slim
 args:
   BUILD_ARCH: "${BUILD_ARCH}"
