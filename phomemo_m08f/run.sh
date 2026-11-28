@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.29"
+log "Version 0.2.30"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -116,8 +116,14 @@ if [ -n "${SUPERVISOR_SOCKET}" ] && [ -S "${SUPERVISOR_SOCKET}" ]; then
     [ -z "${INGRESS_ENTRY}" ] && INGRESS_ENTRY=$(curl -s --max-time 10 --unix-socket "${SUPERVISOR_SOCKET}" http://localhost/addons/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
 fi
 if [ -z "${INGRESS_ENTRY}" ] && [ -n "${SUPERVISOR_TOKEN}" ]; then
-    INGRESS_ENTRY=$(curl -s --max-time 10 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" http://supervisor/apps/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
-    [ -z "${INGRESS_ENTRY}" ] && INGRESS_ENTRY=$(curl -s --max-time 10 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" http://supervisor/addons/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
+    # host_network : le nom "supervisor" ne resout pas, on teste les bases connues de l API Supervisor
+    for SUP_BASE in http://172.30.32.2 http://supervisor http://172.30.32.2:80; do
+        for SUP_PATH in apps/self/info addons/self/info; do
+            [ -n "${INGRESS_ENTRY}" ] && break
+            INGRESS_ENTRY=$(curl -s --max-time 5 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" ${SUP_BASE}/${SUP_PATH} 2>/dev/null | jq -r '.data.ingress_entry // empty')
+        done
+        [ -n "${INGRESS_ENTRY}" ] && break
+    done
 fi
 if [ -n "${INGRESS_ENTRY}" ]; then
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/*default*
