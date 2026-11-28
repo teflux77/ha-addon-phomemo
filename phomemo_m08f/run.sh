@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.24"
+log "Version 0.2.25"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -89,7 +89,7 @@ cat > /etc/avahi/services/airprint-phomemo.service <<EOF
   <name>Phomemo M08F</name>
   <service>
     <type>_ipp._tcp</type>
-    <subtype-name>_universal._sub._ipp._tcp</subtype-name>
+    <subtype>_universal._sub._ipp._tcp</subtype>
     <port>${PORT}</port>
     <txt-record>rp=ipp/print/${PRINTER_NAME_U}</txt-record>
     <txt-record>ty=Phomemo M08F</txt-record>
@@ -102,7 +102,7 @@ cat > /etc/avahi/services/airprint-phomemo.service <<EOF
   </service>
   <service>
     <type>_ipps._tcp</type>
-    <subtype-name>_universal._sub._ipps._tcp</subtype-name>
+    <subtype>_universal._sub._ipps._tcp</subtype>
     <port>${PORT}</port>
     <txt-record>rp=ipp/print/${PRINTER_NAME_U}</txt-record>
     <txt-record>ty=Phomemo M08F</txt-record>
