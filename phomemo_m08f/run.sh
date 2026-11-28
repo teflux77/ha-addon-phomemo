@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.27"
+log "Version 0.2.29"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -12,7 +12,7 @@ DEBUG="$(jq -r '.debug' /data/options.json)"
 HOST_BUS="unix:path=/var/run/dbus/system_bus_socket"
 LOCAL_BUS="unix:path=/var/run/dbus-local/socket"
 
-log "1/6 D-Bus local (base system.conf Debian + drop-in politique)..."
+log "1/7 D-Bus local (base system.conf Debian + drop-in politique)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
 rm -f /var/run/dbus-local/socket /var/run/dbus-local/pid /var/run/avahi-daemon/pid
 cp /usr/share/dbus-1/system.conf /etc/dbus-1/local-system.conf
@@ -55,11 +55,11 @@ if [ "${BUS_OK}" != "1" ]; then
     log "AVERR D-Bus local ne repond pas. Log daemon : $(tail -5 /var/log/dbus-local.log 2>/dev/null | paste -sd ' ' -)"
 fi
 
-log "2/6 Bluetooth (bus hote, pour BlueZ)..."
+log "2/7 Bluetooth (bus hote, pour BlueZ)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
     || DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" hciconfig hci0 up 2>/dev/null || true
 
-log "3/6 Certificat TLS pour AirPrint (ipps)..."
+log "3/7 Certificat TLS pour AirPrint (ipps)..."
 # pappl/CUPS cherche le certificat dans /etc/cups/ssl/<hostname>.crt/.key
 # (sans lui : "Unable to encrypt connection" et l iPhone abandonne)
 mkdir -p /etc/cups/ssl
@@ -87,7 +87,7 @@ if [ "${TLS_OK}" != "1" ]; then
     log "AVERR aucun certificat TLS genere"
 fi
 
-log "4/6 Serveur IPP (bus local)..."
+log "4/7 Serveur IPP (bus local)..."
 if [ "${DEBUG}" = "true" ]; then
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
@@ -107,7 +107,57 @@ else
     log "AVERR printer_mac non defini dans les options de l app."
 fi
 
-log "5/6 Avahi (bus local)..."
+log "5/7 Ingress HA (nginx + reecriture des chemins de l interface web pappl)..."
+
+# Recuperation du point d entree ingress de cette app via l API Supervisor officielle
+INGRESS_ENTRY=""
+if [ -n "${SUPERVISOR_SOCKET}" ] && [ -S "${SUPERVISOR_SOCKET}" ]; then
+    INGRESS_ENTRY=$(curl -s --max-time 10 --unix-socket "${SUPERVISOR_SOCKET}" http://localhost/apps/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
+    [ -z "${INGRESS_ENTRY}" ] && INGRESS_ENTRY=$(curl -s --max-time 10 --unix-socket "${SUPERVISOR_SOCKET}" http://localhost/addons/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
+fi
+if [ -z "${INGRESS_ENTRY}" ] && [ -n "${SUPERVISOR_TOKEN}" ]; then
+    INGRESS_ENTRY=$(curl -s --max-time 10 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" http://supervisor/apps/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
+    [ -z "${INGRESS_ENTRY}" ] && INGRESS_ENTRY=$(curl -s --max-time 10 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" http://supervisor/addons/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
+fi
+if [ -n "${INGRESS_ENTRY}" ]; then
+    rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/*default*
+    cat > /etc/nginx/conf.d/phomemo-ingress.conf <<XNGXEOF
+server {
+    listen 8099;
+    location / {
+        allow 172.30.32.2;
+        allow 127.0.0.1;
+        deny all;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host \$host;
+        proxy_redirect / ${INGRESS_ENTRY}/;
+        sub_filter 'href="/' 'href="${INGRESS_ENTRY}/';
+        sub_filter 'src="/' 'src="${INGRESS_ENTRY}/';
+        sub_filter 'action="/' 'action="${INGRESS_ENTRY}/';
+        sub_filter 'url("/' 'url("${INGRESS_ENTRY}/';
+        sub_filter 'fetch("/' 'fetch("${INGRESS_ENTRY}/';
+        sub_filter_once off;
+        sub_filter_types text/html text/css application/javascript;
+    }
+}
+XNGXEOF
+    if nginx -t >/tmp/nginx-test.log 2>&1; then
+        nohup nginx >/var/log/nginx-start.log 2>&1
+        sleep 2
+        CODE=$(curl -s --max-time 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:8099/ 2>/dev/null || echo "000")
+        if [ "${CODE}" = "200" ]; then
+            log "Ingress nginx pret : port 8099 -> pappl 8000 (entree ${INGRESS_ENTRY})"
+        else
+            log "AVERR ingress nginx repond ${CODE}"
+        fi
+    else
+        log "AVERR config nginx invalide : $(tail -2 /tmp/nginx-test.log 2>/dev/null | paste -sd ' ' -)"
+    fi
+else
+    log "AVERR point d entree ingress introuvable (socket: ${SUPERVISOR_SOCKET:-absent}, token: ${SUPERVISOR_TOKEN:+present})"
+fi
+
+log "6/7 Avahi (bus local)..."
 sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
 AVAHI_OK=0
 for attempt in 1 2 3; do
@@ -129,7 +179,7 @@ else
     log "AVERR Avahi ne demarre pas apres 3 tentatives."
 fi
 
-log "6/6 Bridge BLE (bus hote)..."
+log "7/7 Bridge BLE (bus hote)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup phomemo-bridge server > /var/log/phomemo-bridge.log 2>&1 &
 sleep 3
 
