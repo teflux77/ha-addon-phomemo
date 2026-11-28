@@ -1,5 +1,5 @@
 name: CUPS AirPrint Phomemo M08F
-version: "0.1.0"
+version: "0.1.1"
 slug: cups_phomemo_m08f
 description: Relais Bluetooth LE vers AirPrint pour le Phomemo M08F (CUPS + Avahi)
 url: https://github.com/PassionateBytes/phomemo-driver
