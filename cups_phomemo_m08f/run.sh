@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 set -e
 
+log() { echo "[phomemo-m08f] $*"; }
+
+# === QA MARKER : prouve la version reelle du run.sh ===
+log "QA-MARKER-0.2.11"
+log "Build context config.yaml : $(head -2 /context/cups_phomemo_m08f/config.yaml 2>/dev/null | tail -1)"
+log "Build context files : $(ls /context 2>/dev/null | tr '\n' ' ')"
+
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
 DEBUG="$(jq -r '.debug' /data/options.json)"
 
 HOST_BUS="unix:path=/var/run/dbus/system_bus_socket"
 
-log() { echo "[phomemo-m08f] $*"; }
-
 log "1/5 D-Bus local (pour Avahi + serveur IPP)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
 rm -f /var/run/dbus-local/socket /var/run/avahi-daemon/pid
-# Config systeme standard de Debian (politiques incluses), socket deplace
 cp /usr/share/dbus-1/system.conf /etc/dbus-1/local-system.conf
 sed -i 's|<listen>.*</listen>|<listen>unix:path=/var/run/dbus-local/socket</listen>|' /etc/dbus-1/local-system.conf
 sed -i 's|<pidfile>.*</pidfile>|<pidfile>/var/run/dbus-local/pid</pidfile>|' /etc/dbus-1/local-system.conf 2>/dev/null || true
@@ -35,7 +39,8 @@ DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
     || DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" hciconfig hci0 up 2>/dev/null || true
 
 log "3/5 Avahi (bus local, utilisateur dedie avahi)..."
-sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
+sed -i 's/^use-ipv6=yes/use-ipv6=n
+o/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
 rm -f /var/log/avahi.log
 chown avahi:avahi /var/run/avahi-daemon /var/log 2>/dev/null || true
 touch /var/log/avahi.log && chown avahi:avahi /var/log/avahi.log
@@ -60,7 +65,6 @@ fi
 SERVER_PID=$!
 sleep 5
 
-# Surveillance : enregistre l'imprimante des qu'elle est vue.
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
     (
@@ -80,7 +84,8 @@ log "Serveur pret."
 log "=== Avahi startup log ==="
 sed -n '1,15p' /var/log/avahi.log 2>/dev/null || true
 log "=== Dump mDNS LAN (15 s) ==="
-DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 15 avahi-browse -ar 2>/dev/null | grep -E "_ipp|_universal|phomemo|Phomemo|_printer|_pdl" || echo "(aucun service IPP vu sur le LAN)"
+DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 15 avahi-browse -ar 2>/dev/null | grep -E "_ipp|_universal|phomemo|Phomemo|_printer|_pdl" || echo "(aucun service I
+PP vu sur le LAN)"
 log "=== Fin dump mDNS ==="
 
 if [ "${DEBUG}" = "true" ]; then
