@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.17"
+log "Version 0.2.18"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -42,7 +42,6 @@ XEOF
 log "Injection politique : $(grep -c 'allow own' /etc/dbus-1/system.d/zz-phomemo-avahi.conf) regles own dans le drop-in (attendu: 6)"
 nohup dbus-daemon --config-file=/etc/dbus-1/local-system.conf --fork > /var/log/dbus-local.log 2>&1 || true
 
-# === Attente ACTIVE du bus (probe rapide 5 s, jusqu'a ~2 min) ===
 BUS_OK=0
 for i in $(seq 1 18); do
     if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 5 dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames >/tmp/dbus-test.log 2>&1; then
@@ -54,7 +53,6 @@ for i in $(seq 1 18); do
 done
 if [ "${BUS_OK}" != "1" ]; then
     log "AVERR D-Bus local ne repond pas. Log daemon : $(tail -5 /var/log/dbus-local.log 2>/dev/null | paste -sd ' ' -)"
-    log "Test entropie : $(timeout 6 dd if=/dev/random of=/dev/null bs=1 count=1 >/dev/null 2>&1 && echo CRNG-OK || echo CRNG-BLOQUE) ; entropy_avail=$(cat /proc/sys/kernel/random/entropy_avail 2>/dev/null)"
 fi
 
 log "2/5 Bluetooth (bus hote, pour BlueZ)..."
@@ -88,6 +86,7 @@ DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup phomemo-bridge server > /var/log/pho
 sleep 3
 
 log "5/5 Serveur IPP (bus local)..."
+rm -f /var/log/printer-app.log
 if [ "${DEBUG}" = "true" ]; then
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
@@ -95,6 +94,14 @@ else
 fi
 SERVER_PID=$!
 sleep 5
+
+log "Sonde serveur : pid ${SERVER_PID} vivant=$(ps -p ${SERVER_PID} > /dev/null 2>&1 && echo oui || echo NON)"
+log "Processus printer-app (tous) : $(ps aux | grep '[p]homemo-printer-app' | wc -l)"
+log "Ports 631/8000 : $(ss -tlnp 2>/dev/null | grep -E ':631 |:8000 ' | paste -sd ' ' -)"
+log "Sockets pappl : $(ls /run /run/user 2>/dev/null | grep -i -E 'phomemo|sock' | paste -sd ' ' -)"
+log "=== 30 premieres lignes du log du serveur ==="
+head -30 /var/log/printer-app.log 2>/dev/null | sed 's/^/[phomemo-m08f] SRV /' || true
+log "=== fin log serveur ==="
 
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
@@ -123,10 +130,10 @@ for i in $(seq 1 9); do
     sleep 4
 done
 if [ "${DNSSD_OK}" != "1" ]; then
-    log "AVERR pas d annonce _ipp._tcp pour l imprimante. Lignes pappl pertinentes :"
-    grep -iE "dnssd|dns-sd|unable|error|register|airprint" /var/log/printer-app.log 2>/dev/null | tail -15 | head -c 1200
+    log "AVERR pas d annonce _ipp._tcp. Dernieres lignes du log serveur :"
+    tail -25 /var/log/printer-app.log 2>/dev/null | sed 's/^/[phomemo-m08f] TAIL /' | head -c 2500
     echo ""
-    log "Fin lignes pappl."
+    log "Fin log serveur."
 fi
 
 log "=== Avahi startup log ==="
