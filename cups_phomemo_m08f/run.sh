@@ -12,7 +12,17 @@ log() { echo "[phomemo-m08f] $*"; }
 log "1/5 D-Bus local (pour Avahi + serveur IPP)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
 rm -f /var/run/dbus-local/socket /var/run/avahi-daemon/pid
-# Config systeme standard de Debian (politiques Avahi incluses), socket deplace
+# Autoriser root a posseder le nom Avahi (dans le conteneur, avahi tourne en root)
+cat > /etc/dbus-1/system.d/00-avahi-root.conf <<'EOF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="root">
+    <allow own="org.freedesktop.Avahi"/>
+  </policy>
+</busconfig>
+EOF
+# Config systeme standard de Debian (politiques incluses), socket deplace
 cp /usr/share/dbus-1/system.conf /etc/dbus-1/local-system.conf
 sed -i 's|<listen>.*</listen>|<listen>unix:path=/var/run/dbus-local/socket</listen>|' /etc/dbus-1/local-system.conf
 sed -i 's|<pidfile>.*</pidfile>|<pidfile>/var/run/dbus-local/pid</pidfile>|' /etc/dbus-1/local-system.conf 2>/dev/null || true
