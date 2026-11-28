@@ -1,5 +1,5 @@
 name: Phomemo M08F AirPrint
-version: "0.2.26"
+version: "0.2.27"
 slug: phomemo_m08f
 description: Pont IPP/AirPrint pour l imprimante thermique Phomemo M08F (phomemo-driver, BLE)
 url: https://github.com/PassionateBytes/phomemo-driver
@@ -8,13 +8,10 @@ arch:
 startup: services
 boot: auto
 init: false
+apparmor: strict
+watchdog: true
 host_dbus: true
 host_network: true
-privileged:
-  - NET_ADMIN
-  - SYS_ADMIN
-map:
-  - share:rw
 icon: /icon.png
 logo: /logo.png
 options:
