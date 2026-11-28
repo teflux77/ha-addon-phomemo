@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.20"
+log "Version 0.2.21"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -151,7 +151,14 @@ PRINTER_NAME_U="$(echo "${PRINTER_NAME}" | tr ' ' '_')"
 </service-group>
 EOF
                 echo "[phomemo-m08f] Service AirPrint statique publie : port ${PORT}, ip ${IP}"
-                killall -HUP avahi-daemon 2>/dev/null || true
+                # Redemarrage complet d Avahi : un SIGHUP ne recharge pas de facon fiable,
+                # un demarrage charge toujours les fichiers de /etc/avahi/services
+                killall avahi-daemon 2>/dev/null || true
+                sleep 1
+                rm -f /var/log/avahi.log /var/run/avahi-daemon/pid
+                DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup avahi-daemon > /var/log/avahi.log 2>&1 &
+                sleep 3
+                echo "[phomemo-m08f] Rechargement Avahi : $(grep -iE 'loading|error|startup|serv' /var/log/avahi.log 2>/dev/null | tail -8 | paste -sd ' ' - | head -c 500)"
             fi
             if [ "${n}" = "1" ] || [ "${n}" = "3" ] || [ "${n}" = "6" ]; then
                 echo "[phomemo-m08f] add (cycle ${n}) : $(tail -2 /tmp/add.log 2>/dev/null | paste -sd ' ' - | head -c 300)"
