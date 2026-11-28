@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.41"
+log "Version 0.2.42"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -138,6 +138,9 @@ sleep 5
             echo "[phomemo-m08f] AVERR sonde pappl : pas de reponse (essai ${fails}/2)"
             if [ "${fails}" -ge 2 ]; then
                 echo "[phomemo-m08f] AVERR pappl fige, redemarrage force (core dump si possible)"
+                mkdir -p /data/stats 2>/dev/null || true
+                W=$(cat /data/stats/watchdog_restarts 2>/dev/null || echo 0)
+                echo $((W+1)) > /data/stats/watchdog_restarts 2>/dev/null || true
                 kill -9 "${SERVER_PID}" 2>/dev/null || true
                 exit 0
             fi
@@ -262,6 +265,13 @@ if [ -f /context/ble-monitor.sh ]; then
     chmod a+x /context/ble-monitor.sh
     DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup bash /context/ble-monitor.sh "${PRINTER_MAC}" &
     log "Monitor BLE passif lance (capteur HA binary_sensor.phomemo_m08f_ble)"
+fi
+
+# Collecteur de metriques IPP (0.2.42) : jobs/pages/file/watchdog -> capteurs HA
+# sensor.phomemo_m08f_jobs_total / _pages_total / _queue_pending / _watchdog_restarts
+if [ -f /context/stats-monitor.py ]; then
+    nohup python3 /context/stats-monitor.py > /var/log/stats-monitor.log 2>&1 &
+    log "Collecteur de metriques IPP lance (sonde locale pappl, capteurs sensor.phomemo_m08f_*)"
 fi
 sleep 3
 

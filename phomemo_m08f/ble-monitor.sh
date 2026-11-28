@@ -61,7 +61,7 @@ while true; do
                 *"${PRINTER_MAC}"*)
                     SEEN=1
                     RSSI_NEW=$(printf '%s' "${line}" | grep -o 'RSSI: *-*[0-9]*' | head -1 | grep -o '\-*[0-9]*$')
-                    [ -n "${RSSI_NEW}" ] &  RSSI="${RSSI_NEW}"
+                    [ -n "${RSSI_NEW}" ] && RSSI="${RSSI_NEW}"
                     ;;
             esac
         done < <(DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SYSTEM_BUS_ADDRESS}" bluetoothctl --timeout 20 scan le 2>/dev/null)
