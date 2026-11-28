@@ -1,0 +1,114 @@
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -590,6 +590,7 @@
+   unsigned		page = 0,	// Current page
+ 			x,		// Current column
+ 			y;		// Current line
++  bool		rgb_to_gray;	// Convert client color raster to grayscale (Windows class driver)
+ 
+ 
+   // Start processing the job...
+@@ -650,15 +651,28 @@
+       break;
+     }
+ 
++    rgb_to_gray = false;
++
+     if (header.cupsBitsPerPixel > 8 && !(printer->driver_data.color_supported & PAPPL_COLOR_MODE_COLOR))
+     {
+-      papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported raster data seen.");
+-      papplJobSetReasons(job, PAPPL_JREASON_DOCUMENT_UNPRINTABLE_ERROR, PAPPL_JREASON_NONE);
+-      job->state = IPP_JSTATE_ABORTED;
+-      break;
++      // The Microsoft PWG Raster Class Driver sends sRGB raster even when
++      // "pwg-raster-document-type-supported" is sgray_8.  Convert the data
++      // instead of aborting so Windows can print on monochrome printers.
++      if ((header.cupsColorSpace == CUPS_CSPACE_SRGB || header.cupsColorSpace == CUPS_CSPACE_ADOBERGB || header.cupsColorSpace == CUPS_CSPACE_RGB) && options->header.cupsBitsPerPixel == 8)
++      {
++	rgb_to_gray = true;
++	papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Converting %s raster to grayscale for monochrome printing.", cups_cspace_string(header.cupsColorSpace));
++      }
++      else
++      {
++	papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported raster data seen.");
++	papplJobSetReasons(job, PAPPL_JREASON_DOCUMENT_UNPRINTABLE_ERROR, PAPPL_JREASON_NONE);
++	job->state = IPP_JSTATE_ABORTED;
++	break;
++      }
+     }
+ 
+-    if (options->header.cupsBitsPerPixel >= 8 && header.cupsBitsPerPixel >= 8)
++    if (options->header.cupsBitsPerPixel >= 8 && header.cupsBitsPerPixel >= 8 && !rgb_to_gray)
+       options->header = header;		// Use page header from client
+ 
+     if (!(printer->driver_data.rstartpage_cb)(job, options, job->printer->device, page))
+@@ -702,7 +716,50 @@
+       break;
+     }
+ 
+-    for (y = 0; !job->is_canceled && y < header.cupsHeight && y < options->header.cupsHeight; y ++)
++    if (rgb_to_gray)
++    {
++      // Convert each color line to grayscale and scale it (nearest neighbor)
++      // to the printer's resolution...
++      unsigned	in_w = header.cupsWidth,	// Client width
++		out_w = options->header.cupsWidth,// Printer width
++		in_h = header.cupsHeight,	// Client height
++		out_h = options->header.cupsHeight,// Printer height
++		emitted = 0,		// Lines emitted so far
++		want;			// Target line count after this input line
++      double	rowscale = in_h ? (double)out_h / (double)in_h : 1.0;
++					// Vertical scale factor
++
++      for (y = 0; !job->is_canceled && y < in_h; y ++)
++      {
++        if (!cupsRasterReadPixels(ras, pixels, header.cupsBytesPerLine))
++          break;
++
++        for (x = 0; x < out_w; x ++)
++        {
++          const unsigned char *p = pixels + 3 * ((x * in_w) / out_w);
++					// Pointer to source pixel
++
++          line[x] = (unsigned char)((2126 * p[0] + 7152 * p[1] + 722 * p[2]) / 10000);
++        }
++
++        want = (unsigned)(((y + 1) * rowscale) + 0.5);
++        while (emitted < want && emitted < out_h)
++        {
++          (printer->driver_data.rwriteline_cb)(job, options, job->printer->device, emitted, line);
++          emitted ++;
++        }
++      }
++
++      // Pad missing lines with white...
++      memset(line, 255, options->header.cupsBytesPerLine);
++      while (emitted < out_h)
++      {
++        (printer->driver_data.rwriteline_cb)(job, options, job->printer->device, emitted, line);
++        emitted ++;
++      }
++    }
++
++    for (y = 0; !job->is_canceled && !rgb_to_gray && y < header.cupsHeight && y < options->header.cupsHeight; y ++)
+     {
+       if (cupsRasterReadPixels(ras, pixels, header.cupsBytesPerLine))
+       {
+@@ -764,7 +821,7 @@
+         break;
+     }
+ 
+-    if (!job->is_canceled && y < header.cupsHeight)
++    if (!rgb_to_gray && !job->is_canceled && y < header.cupsHeight)
+     {
+       // Discard excess lines from client...
+       while (y < header.cupsHeight)
+@@ -773,7 +830,7 @@
+         y ++;
+       }
+     }
+-    else
++    else if (!rgb_to_gray)
+     {
+       // Pad missing lines with whitespace...
+       if (header.cupsBitsPerPixel == 8 && options->header.cupsBitsPerPixel == 1)

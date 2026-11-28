@@ -4,7 +4,7 @@ FROM ${BUILD_FROM}
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential gcc make git pkgconf curl ca-certificates \
+        build-essential gcc make git pkgconf curl ca-certificates patch \
         libcups2-dev libcjson-dev \
         libavahi-client-dev libavahi-common-dev \
         libgnutls28-dev libjpeg-dev libpng-dev zlib1g-dev \
@@ -13,17 +13,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         jq procps sudo openssl nginx \
     && rm -rf /var/lib/apt/lists/*
 
-# pappl 1.3.1 construit depuis les sources avec un correctif de compatibilite
-# Windows : les operations privees (opcode >= 0x4000, extensions IPP Microsoft)
-# envoyees sans printer-uri ne doivent pas etre rejetees en bad-request.
-# Elles suivent le dispatch standard qui repond proprement
-# "operation not supported" - requis pour que l installation IPP de
-# Windows (Microsoft IPP Class Driver) reussisse.
+COPY . /context
+
+# pappl 1.3.1 construit depuis les sources avec deux correctifs :
+# 1. client-ipp.c : les operations privees Microsoft (>= 0x4000) sans
+#    printer-uri ne sont plus rejetees en bad-request (installation IPP Windows)
+# 2. job-process.c (patches/pappl-windows-raster.patch) : le pilote
+#    "Microsoft PWG Raster Class Driver" envoie du raster sRGB alors que
+#    l imprimante annonce sgray_8, et a une resolution differente ; on convertit
+#    en niveaux de gris et on met a l echelle au lieu d avorter le job.
 RUN curl -sL https://github.com/michaelrsweet/pappl/releases/download/v1.3.1/pappl-1.3.1.tar.gz -o /tmp/pappl.tgz \
     && tar xzf /tmp/pappl.tgz -C /tmp \
     && sed -i 's|op != IPP_OP_CUPS_GET_PRINTERS))|op != IPP_OP_CUPS_GET_PRINTERS \&\& op < IPP_OP_PRIVATE))|' /tmp/pappl-1.3.1/pappl/client-ipp.c \
     && grep -q "op < IPP_OP_PRIVATE" /tmp/pappl-1.3.1/pappl/client-ipp.c \
     && cd /tmp/pappl-1.3.1 \
+    && patch -p1 < /context/patches/pappl-windows-raster.patch \
+    && grep -q "rgb_to_gray" pappl/job-process.c \
     && ./configure --prefix=/usr/local \
     && make -j"$(nproc)" \
     && make install \
@@ -38,7 +43,6 @@ RUN git clone --depth 1 https://github.com/PassionateBytes/phomemo-driver.git /t
     && rm -rf /tmp/phomemo \
     && phomemo-bridge --version && phomemo-printer-app --version
 
-COPY . /context
 COPY run.sh /
 RUN chmod a+x /run.sh
 
