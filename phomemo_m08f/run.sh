@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.34"
+log "Version 0.2.35"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -214,6 +214,14 @@ fi
 
 log "7/7 Bridge BLE (bus hote)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup phomemo-bridge server > /var/log/phomemo-bridge.log 2>&1 &
+
+# Monitor BLE passif : ecoute les publicites de l imprimante et remonte son etat
+# dans HA (binary_sensor.phomemo_m08f_ble). Aucune connexion BLE, aucune interference.
+if [ -f /context/ble-monitor.sh ]; then
+    chmod a+x /context/ble-monitor.sh
+    DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup bash /context/ble-monitor.sh "${PRINTER_MAC}" &
+    log "Monitor BLE passif lance (capteur HA binary_sensor.phomemo_m08f_ble)"
+fi
 sleep 3
 
 log "Verification annonce AirPrint (l enregistrement pappl peut prendre ~90 s)..."
