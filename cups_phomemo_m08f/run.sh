@@ -9,25 +9,40 @@ export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/var/run/dbus/system_bus_socket"
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "1/4 DBus..."
+log "1/5 DBus..."
 if [ ! -S /var/run/dbus/system_bus_socket ]; then
     mkdir -p /var/run/dbus
     dbus-daemon --system --fork 2>/dev/null || true
     sleep 1
 fi
 
-log "2/4 Bluetooth..."
+log "2/5 Bluetooth..."
 bluetoothctl power on 2>/dev/null || hciconfig hci0 up 2>/dev/null || true
 
-log "3/4 Avahi (annonce AirPrint)..."
+log "3/5 Avahi (annonce AirPrint)..."
 mkdir -p /var/run/avahi-daemon
-rm -f /var/run/avahi-daemon/pid
-avahi-daemon --daemonize 2>/dev/null || true
+rm -f /var/run/avahi-daemon/pid /var/run/avahi-daemon/socket
+# IPv6 off pour eviter tout conflit de port mDNS avec le service multicast de HA OS
+sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
+AVAHI_ERR=""
+for i in 1 2 3 4 5; do
+    AVAHI_ERR="$(avahi-daemon --daemonize 2>&1 || true)"
+    if [ -S /var/run/avahi-daemon/socket ]; then
+        log "Avahi OK (essai ${i})"
+        break
+    fi
+    log "Avahi essai ${i} echoue: ${AVAHI_ERR}"
+    sleep 2
+done
+if [ ! -S /var/run/avahi-daemon/socket ]; then
+    log "AVERR Avahi refuse de demarrer: ${AVAHI_ERR}"
+fi
 
-log "4/4 Bridge BLE + serveur IPP..."
+log "4/5 Bridge BLE..."
 nohup phomemo-bridge server > /var/log/phomemo-bridge.log 2>&1 &
 sleep 3
 
+log "5/5 Serveur IPP..."
 if [ "${DEBUG}" = "true" ]; then
     nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
@@ -53,7 +68,7 @@ if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     ) &
 fi
 
-log "Serveur pret. AirPrint suit dans ~1 min (des que l'imprimante est vue)."
+log "Serveur pret."
 if [ "${DEBUG}" = "true" ]; then
     tail -f /var/log/phomemo-bridge.log /var/log/printer-app.log &
 fi
