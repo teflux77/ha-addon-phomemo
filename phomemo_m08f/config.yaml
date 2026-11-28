@@ -8,7 +8,7 @@ arch:
 startup: services
 boot: auto
 init: false
-apparmor: strict
+apparmor: true
 watchdog: true
 host_dbus: true
 host_network: true
