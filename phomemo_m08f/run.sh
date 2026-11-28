@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.37"
+log "Version 0.2.38"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
