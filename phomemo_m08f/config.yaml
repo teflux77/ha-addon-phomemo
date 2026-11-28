@@ -9,7 +9,7 @@ startup: services
 boot: auto
 init: false
 apparmor: true
-watchdog: true
+watchdog: "http://[HOST]:8000/"
 host_dbus: true
 host_network: true
 icon: /icon.png
