@@ -78,8 +78,18 @@ def _int_attr(name, value):
     return _attr(VT_INTEGER, name, struct.pack(">i", value))
 
 
-def build_request(op, op_attrs):
-    out = bytes([0x02, 0x00]) + struct.pack(">H", op) + struct.pack(">I", 1)
+# Variantes d encodage IPP a essayer dans l ordre. Le client officiel pappl
+# (libcups) envoie IPP 1.1 + requesting-user-name (tag NAME 0x42) : on le
+# reproduit en premier, puis 2.0, puis 2.0 sans user-name.
+IPP_VARIANTS = [
+    ((1, 1), True),
+    ((2, 0), True),
+    ((2, 0), False),
+]
+
+
+def build_request(op, op_attrs, version=(2, 0)):
+    out = bytes([version[0], version[1]]) + struct.pack(">H", op) + struct.pack(">I", 1)
     out += bytes([TAG_OP_GROUP])
     out += b"".join(op_attrs)
     out += bytes([TAG_END])
@@ -123,48 +133,90 @@ def parse_attrs(data):
 
 
 def ipp_post(path, body):
+    """POST IPP. Retourne (data, http_code, ipp_status, status_message).
+
+    Ne leve jamais d exception reseau : les erreurs sont decrites dans le
+    retour, pour que la sonde puisse les journaliser telles quelles.
+    """
     url = "http://%s:%d/%s" % (PAPPL_HOST, PAPPL_PORT, path)
     req = urllib.request.Request(
         url, data=body, headers={"Content-Type": "application/ipp"}, method="POST"
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = resp.read()
-    status = struct.unpack(">H", data[2:4])[0] if len(data) >= 4 else 0xFFFF
-    if status != 0:
-        raise IOError("IPP status 0x%04x" % status)
-    return data
+    data = b""
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = resp.read()
+            http_code = resp.status
+    except urllib.error.HTTPError as e:
+        try:
+            data = e.read()
+        except Exception:
+            data = b""
+        http_code = e.code
+    except Exception as e:
+        return (b"", 0, 0, "%s" % e)
+    ipp_status = struct.unpack(">H", data[2:4])[0] if len(data) >= 4 else 0xFFFF
+    msg = ""
+    for name, val in parse_attrs(data):
+        if name == "status-message":
+            msg = val
+            break
+    return (data, http_code, ipp_status, msg)
 
 
 def printer_uri(path):
     return "ipp://%s:%d/%s" % (PAPPL_HOST, PAPPL_PORT, path)
 
 
-def get_printer_attributes(path):
+VT_NAME = 0x42
+
+
+def _base_attrs(path, variant):
+    """Attributs operationnels standards (charset, langue, uri [+ user])."""
+    version, with_user = variant
     attrs = [
         _attr(VT_CHARSET, "attributes-charset", "utf-8"),
         _attr(VT_NATLANG, "attributes-natural-language", "en"),
         _attr(VT_URI, "printer-uri", printer_uri(path)),
     ]
+    if with_user:
+        attrs.append(_attr(VT_NAME, "requesting-user-name", "phomemo-stats"))
+    return attrs
+
+
+def _check(data, http_code, ipp_status, msg):
+    if http_code != 200:
+        raise IOError("HTTP %d %s" % (http_code, msg))
+    if ipp_status != 0:
+        raise IOError("IPP 0x%04x %s" % (ipp_status, msg))
+    return data
+
+
+def get_printer_attributes(path, variant):
+    version = variant[0]
+    attrs = _base_attrs(path, variant)
     for v in ("printer-state", "queued-job-count", "printer-up-time"):
         attrs.append(_attr(VT_KEYWORD, "requested-attributes", v))
-    data = ipp_post(path, build_request(0x000B, attrs))
+    data, http_code, ipp_status, msg = ipp_post(
+        path, build_request(0x000B, attrs, version)
+    )
     d = {}
-    for name, val in parse_attrs(data):
+    for name, val in parse_attrs(_check(data, http_code, ipp_status, msg)):
         d.setdefault(name, val)
     return d
 
 
-def get_jobs(path, which):
-    attrs = [
-        _attr(VT_CHARSET, "attributes-charset", "utf-8"),
-        _attr(VT_NATLANG, "attributes-natural-language", "en"),
-        _attr(VT_URI, "printer-uri", printer_uri(path)),
-        _attr(VT_KEYWORD, "which-jobs", which),
-        _int_attr("limit", 1000),
-    ]
+def get_jobs(path, which, variant):
+    version = variant[0]
+    attrs = _base_attrs(path, variant)
+    attrs.append(_attr(VT_KEYWORD, "which-jobs", which))
+    attrs.append(_int_attr("limit", 1000))
     for v in ("job-id", "job-state", "job-impressions-completed"):
         attrs.append(_attr(VT_KEYWORD, "requested-attributes", v))
-    data = ipp_post(path, build_request(0x000A, attrs))
+    data, http_code, ipp_status, msg = ipp_post(
+        path, build_request(0x000A, attrs, version)
+    )
+    data = _check(data, http_code, ipp_status, msg)
     jobs = {}
     cur = {}
     for name, val in parse_attrs(data):
@@ -178,15 +230,21 @@ def get_jobs(path, which):
     return jobs
 
 
-def discover_path():
+def discover_endpoint():
+    """Essaye variantes x chemins, retourne (path, variant) ou (None, None)."""
     for p in CANDIDATE_PATHS:
-        try:
-            get_printer_attributes(p)
-            return p
-        except Exception as e:
-            log("Sonde IPP /%s : %s" % (p or "(racine)", e))
-            continue
-    return None
+        for variant in IPP_VARIANTS:
+            version, with_user = variant
+            try:
+                get_printer_attributes(p, variant)
+                return (p, variant)
+            except Exception as e:
+                log(
+                    "Sonde IPP /%s v%d.%d%s : %s"
+                    % (p or "(racine)", version[0], version[1], "+user" if with_user else "", e)
+                )
+                continue
+    return (None, None)
 
 
 def load_stats():
@@ -264,6 +322,7 @@ def accumulate(stats, cur):
 def main():
     log("Collecteur de metriques IPP demarre (sonde locale pappl:%d, imprimante %s)" % (PAPPL_PORT, PRINTER_NAME))
     path = None
+    variant = None
     stats = load_stats()
     first = True
     last_err = ""
@@ -271,14 +330,17 @@ def main():
     while True:
         try:
             if path is None:
-                path = discover_path()
+                path, variant = discover_endpoint()
                 if path is None:
                     time.sleep(POLL_SECONDS)
                     continue
-                log("Endpoint IPP pappl : /%s" % path)
-            pr = get_printer_attributes(path)
-            done = get_jobs(path, "completed")
-            pend = get_jobs(path, "pending")
+                log(
+                    "Endpoint IPP pappl : /%s (IPP %d.%d%s)"
+                    % (path, variant[0][0], variant[0][1], "+user" if variant[1] else "")
+                )
+            pr = get_printer_attributes(path, variant)
+            done = get_jobs(path, "completed", variant)
+            pend = get_jobs(path, "pending", variant)
 
             cur = {
                 "completed": 0,
