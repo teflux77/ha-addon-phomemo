@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.30"
+log "Version 0.2.31"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -62,13 +62,23 @@ DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
 log "3/7 Certificat TLS pour AirPrint (ipps)..."
 # pappl/CUPS cherche le certificat dans /etc/cups/ssl/<hostname>.crt/.key
 # (sans lui : "Unable to encrypt connection" et l iPhone abandonne)
-mkdir -p /etc/cups/ssl
+mkdir -p /etc/cups/ssl /data/ssl
 CN1="$(hostname).local"
 CN2="$(hostname)"
 TLS_OK=0
+# Certificat persiste dans /data/ssl : sans lui, chaque redemarrage regenere une nouvelle
+# cle et iOS affiche "l imprimante ne semble pas correspondre a celle utilisee precedemment".
 for CN in "${CN1}" "${CN2}"; do
     if [ -f "/etc/cups/ssl/${CN}.crt" ] && [ -f "/etc/cups/ssl/${CN}.key" ]; then
         log "Certificat TLS deja present pour ${CN}"
+        TLS_OK=1
+        continue
+    fi
+    if [ -f "/data/ssl/${CN}.crt" ] && [ -f "/data/ssl/${CN}.key" ]; then
+        cp "/data/ssl/${CN}.crt" "/etc/cups/ssl/${CN}.crt"
+        cp "/data/ssl/${CN}.key" "/etc/cups/ssl/${CN}.key"
+        chmod 600 "/etc/cups/ssl/${CN}.key"
+        log "Certificat TLS restaure depuis /data/ssl pour ${CN}"
         TLS_OK=1
         continue
     fi
@@ -77,7 +87,9 @@ for CN in "${CN1}" "${CN2}"; do
         -subj "/CN=${CN}" \
         -addext "subjectAltName=DNS:${CN},DNS:localhost,IP:127.0.0.1" >/tmp/openssl.log 2>&1; then
         chmod 600 "/etc/cups/ssl/${CN}.key"
-        log "Certificat TLS genere : /etc/cups/ssl/${CN}.crt"
+        cp "/etc/cups/ssl/${CN}.crt" "/data/ssl/${CN}.crt"
+        cp "/etc/cups/ssl/${CN}.key" "/data/ssl/${CN}.key"
+        log "Certificat TLS genere : /etc/cups/ssl/${CN}.crt (persiste dans /data/ssl)"
         TLS_OK=1
     else
         log "AVERR openssl pour ${CN} : $(tail -2 /tmp/openssl.log 2>/dev/null | paste -sd ' ' -)"
@@ -116,14 +128,23 @@ if [ -n "${SUPERVISOR_SOCKET}" ] && [ -S "${SUPERVISOR_SOCKET}" ]; then
     [ -z "${INGRESS_ENTRY}" ] && INGRESS_ENTRY=$(curl -s --max-time 10 --unix-socket "${SUPERVISOR_SOCKET}" http://localhost/addons/self/info 2>/dev/null | jq -r '.data.ingress_entry // empty')
 fi
 if [ -z "${INGRESS_ENTRY}" ] && [ -n "${SUPERVISOR_TOKEN}" ]; then
-    # host_network : le nom "supervisor" ne resout pas, on teste les bases connues de l API Supervisor
-    for SUP_BASE in http://172.30.32.2 http://supervisor http://172.30.32.2:80; do
+    # host_network : le nom "supervisor" ne resout pas toujours, on teste les bases connues
+    # de l API Supervisor et on journalise chaque echec (code HTTP + corps) pour diagnostiquer.
+    for SUP_BASE in http://172.30.32.2 http://172.30.32.2:80 http://supervisor; do
         for SUP_PATH in apps/self/info addons/self/info; do
             [ -n "${INGRESS_ENTRY}" ] && break
-            INGRESS_ENTRY=$(curl -s --max-time 5 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" ${SUP_BASE}/${SUP_PATH} 2>/dev/null | jq -r '.data.ingress_entry // empty')
+            SUP_RESP=$(curl -sL --max-time 5 -w "\n%{http_code}" -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUP_BASE}/${SUP_PATH}" 2>/dev/null)
+            SUP_CODE="${SUP_RESP##*$'\n'}"
+            SUP_BODY="${SUP_RESP%$'\n'*}"
+            INGRESS_ENTRY=$(printf "%s" "${SUP_BODY}" | jq -r '.data.ingress_entry // empty' 2>/dev/null)
+            if [ -z "${INGRESS_ENTRY}" ]; then
+                log "AVERR API ${SUP_BASE}/${SUP_PATH} -> HTTP ${SUP_CODE} : $(printf "%s" "${SUP_BODY}" | head -c 160)"
+            fi
         done
         [ -n "${INGRESS_ENTRY}" ] && break
     done
+else
+    [ -z "${INGRESS_ENTRY}" ] && [ -z "${SUPERVISOR_TOKEN}" ] && log "AVERR pas de token Supervisor (hassio_api ?)"
 fi
 if [ -n "${INGRESS_ENTRY}" ]; then
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/*default*
