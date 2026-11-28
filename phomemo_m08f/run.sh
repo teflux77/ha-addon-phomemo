@@ -38,11 +38,13 @@ if [ "${BUS_OK}" != "1" ]; then
 ' ' ')"
     log "Processus dbus : $(ps aux | grep -c '[d]bus-daemon') ; socket dir : $(ls /var/run/dbus-local/ 2>/dev/null | tr '
 ' ' ')"
+    log "Test entropie : $(timeout 6 dd if=/dev/random of=/dev/null bs=1 count=1 >/dev/null 2>&1 && echo CRNG-OK || echo CRNG-BLOQUE) ; entropy_avail=$(cat /proc/sys/kernel/random/entropy_avail 2>/dev/null)"
+    log "Test nofork 8 s ; sortie daemon : $(timeout 8 dbus-daemon --config-file=/etc/dbus-1/local-system.conf --nopidfile --nofork >/tmp/dbus-nofork.log 2>&1; tail -3 /tmp/dbus-nofork.log 2>/dev/null | head -c 300)"
 fi
 
 log "2/5 Bluetooth (bus hote, pour BlueZ)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
-    || DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" hciconfig hci0 up 2>/dev/null || true
+    || DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" hciconfig hci0 up 2>//dev/null || true
 
 log "3/5 Avahi (bus local)..."
 sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
@@ -54,7 +56,7 @@ for attempt in 1 2 3; do
         if grep -q "Server startup complete" /var/log/avahi.log 2>/dev/null; then
             AVAHI_OK=1
             break
-        fi
+          fi
         sleep 2
     done
     if [ "${AVAHI_OK}" = "1" ]; then break; fi
@@ -75,16 +77,16 @@ log "5/5 Serveur IPP (bus local)..."
 if [ "${DEBUG}" = "true" ]; then
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
-    DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- > /var/log/printer-app.log 2>&1 &
+    DBUS_SYSTEM_BUS_ADDDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- > /var/log/printer-app.log 2>&1 &
 fi
 SERVER_PID=$!
 sleep 5
 
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
-    MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
-    (
-        while true; do
-            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app printers 2>/dev/null | grep -qi "m08f"; then
+    MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':'' '-')
+    
+    while true; do
+        if DBUS_SYSTEM_BUS_ADDDRESS="${LOCAL_BUS}" phomemo-printer-app printers 2>/dev/null | grep -qi "m08f"; then
                 echo "[phomemo-m08f] Imprimante enregistree et annoncee : ${PRINTER_NAME} (${PRINTER_MAC})"
                 break
             fi
