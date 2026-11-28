@@ -19,23 +19,16 @@ fi
 log "2/5 Bluetooth..."
 bluetoothctl power on 2>/dev/null || hciconfig hci0 up 2>/dev/null || true
 
-log "3/5 Avahi (annonce AirPrint)..."
+log "3/5 Avahi (annonce AirPrint, en avant-plan pour voir ses logs)..."
 mkdir -p /var/run/avahi-daemon
-rm -f /var/run/avahi-daemon/pid /var/run/avahi-daemon/socket
-# IPv6 off pour eviter tout conflit de port mDNS avec le service multicast de HA OS
+rm -f /var/run/avahi-daemon/pid
 sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
-AVAHI_ERR=""
-for i in 1 2 3 4 5; do
-    AVAHI_ERR="$(avahi-daemon --daemonize 2>&1 || true)"
-    if [ -S /var/run/avahi-daemon/socket ]; then
-        log "Avahi OK (essai ${i})"
-        break
-    fi
-    log "Avahi essai ${i} echoue: ${AVAHI_ERR}"
-    sleep 2
-done
-if [ ! -S /var/run/avahi-daemon/socket ]; then
-    log "AVERR Avahi refuse de demarrer: ${AVAHI_ERR}"
+nohup avahi-daemon > /var/log/avahi.log 2>&1 &
+sleep 2
+if grep -q "Server startup complete" /var/log/avahi.log 2>/dev/null; then
+    log "Avahi OK"
+else
+    log "AVERR Avahi ne demarre pas : $(tail -5 /var/log/avahi.log 2>/dev/null | tr '\n' ' ')"
 fi
 
 log "4/5 Bridge BLE..."
@@ -51,8 +44,7 @@ fi
 SERVER_PID=$!
 sleep 5
 
-# Surveillance : enregistre l'imprimante des qu'elle est vue, meme si elle
-# etait eteinte au demarrage. Boucle sans fin, silencieuse une fois reussie.
+# Surveillance : enregistre l'imprimante des qu'elle est vue.
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
     (
@@ -69,6 +61,12 @@ if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
 fi
 
 log "Serveur pret."
+log "=== Avahi startup log ==="
+sed -n '1,15p' /var/log/avahi.log 2>/dev/null || true
+log "=== Dump mDNS LAN (15 s) ==="
+timeout 15 avahi-browse -ar 2>/dev/null | grep -E "_ipp|_universal|phomemo|Phomemo|_printer|_pdl" || echo "(aucun service IPP vu sur le LAN)"
+log "=== Fin dump mDNS ==="
+
 if [ "${DEBUG}" = "true" ]; then
     tail -f /var/log/phomemo-bridge.log /var/log/printer-app.log &
 fi

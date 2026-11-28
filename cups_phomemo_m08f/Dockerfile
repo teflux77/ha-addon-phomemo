@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential gcc make git pkgconf \
         libpappl-dev libcjson-dev libcups2-dev \
-        bluez dbus avahi-daemon \
+        bluez dbus avahi-daemon avahi-utils \
         python3 python3-pip \
         jq procps sudo \
     && rm -rf /var/lib/apt/lists/*
