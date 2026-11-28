@@ -9,7 +9,7 @@ log() { echo "[cups-phomemo-m08f] $*"; }
 [ -S /var/run/dbus/system_bus_socket ] || { mkdir -p /var/run/dbus; dbus-daemon --system --fork || true; sleep 1; }
 log "Activation Bluetooth..."
 bluetoothctl power on 2>/dev/null || hciconfig hci0 up 2>/dev/null || true
-bluetoothctl --timeout 10 scan on 2>/dev/null || true
+(bluetoothctl scan on >/dev/null 2>&1 &); sleep 10
 log "Demarrage Avahi..."
 mkdir -p /var/run/avahi-daemon /etc/avahi/services
 rm -f /var/run/avahi-daemon/pid
