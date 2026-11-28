@@ -16,12 +16,21 @@ Aucune dependance externe : stdlib uniquement. Ne touche pas au port BLE.
 import json
 import os
 import struct
+import sys
 import time
 import urllib.request
 
 PAPPL_HOST = "127.0.0.1"
 PAPPL_PORT = 8000
-CANDIDATE_PATHS = ["ipp/print", "ipp", ""]
+PRINTER_NAME = sys.argv[1] if len(sys.argv) > 1 else "Phomemo M08F"
+# pappl construit le chemin IPP a partir du nom sanitarise : rp=ipp/print/<Nom>
+# (confirme par le TXT mDNS "rp=ipp/print/Phomemo_M08F" annonce sur le LAN).
+CANDIDATE_PATHS = [
+    "ipp/print/" + PRINTER_NAME.replace(" ", "_"),
+    "ipp/print",
+    "ipp",
+    "",
+]
 HA_BASE = "http://172.30.32.2"
 STATS_FILE = "/data/stats.json"
 WATCHDOG_FILE = "/data/stats/watchdog_restarts"
@@ -252,7 +261,7 @@ def accumulate(stats, cur):
 
 
 def main():
-    log("Collecteur de metriques IPP demarre (sonde locale pappl:%d)" % PAPPL_PORT)
+    log("Collecteur de metriques IPP demarre (sonde locale pappl:%d, imprimante %s)" % (PAPPL_PORT, PRINTER_NAME))
     path = None
     stats = load_stats()
     first = True
