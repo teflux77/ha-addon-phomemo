@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.43"
+log "Version 0.2.44"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -270,7 +270,7 @@ fi
 # Collecteur de metriques IPP (0.2.42) : jobs/pages/file/watchdog -> capteurs HA
 # sensor.phomemo_m08f_jobs_total / _pages_total / _queue_pending / _watchdog_restarts
 if [ -f /context/stats-monitor.py ]; then
-    nohup python3 /context/stats-monitor.py "${PRINTER_NAME}" > /var/log/stats-monitor.log 2>&1 &
+    nohup python3 /context/stats-monitor.py "${PRINTER_NAME}" &
     log "Collecteur de metriques IPP lance (sonde locale pappl, capteurs sensor.phomemo_m08f_*)"
 fi
 sleep 3

@@ -183,7 +183,8 @@ def discover_path():
         try:
             get_printer_attributes(p)
             return p
-        except Exception:
+        except Exception as e:
+            log("Sonde IPP /%s : %s" % (p or "(racine)", e))
             continue
     return None
 
@@ -265,6 +266,8 @@ def main():
     path = None
     stats = load_stats()
     first = True
+    last_err = ""
+    beats = 0
     while True:
         try:
             if path is None:
@@ -361,9 +364,17 @@ def main():
                     )
                 )
                 first = False
+            last_err = ""
+            beats += 1
+            if beats % 20 == 0:
+                log(
+                    "Metriques (heartbeat) : endpoint /%s, %d pages, %d travaux, %d en file"
+                    % (path, stats["pages"], stats["jobs_completed"], pending_now)
+                )
         except Exception as e:
-            if first:
-                log("Attente pappl : %s" % e)
+            if str(e) != last_err:
+                log("AVERR collecteur metriques : %s" % e)
+                last_err = str(e)
         time.sleep(POLL_SECONDS)
 
 
