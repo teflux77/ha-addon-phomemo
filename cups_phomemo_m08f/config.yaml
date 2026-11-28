@@ -26,4 +26,3 @@ schema:
   printer_name: str
   cups_password: str
   debug: bool
-image: local/cups_phomemo_m08f-{arch}
