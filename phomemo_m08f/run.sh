@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.25"
+log "Version 0.2.26"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -12,7 +12,7 @@ DEBUG="$(jq -r '.debug' /data/options.json)"
 HOST_BUS="unix:path=/var/run/dbus/system_bus_socket"
 LOCAL_BUS="unix:path=/var/run/dbus-local/socket"
 
-log "1/5 D-Bus local (base system.conf Debian + drop-in politique)..."
+log "1/6 D-Bus local (base system.conf Debian + drop-in politique)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
 rm -f /var/run/dbus-local/socket /var/run/dbus-local/pid /var/run/avahi-daemon/pid
 cp /usr/share/dbus-1/system.conf /etc/dbus-1/local-system.conf
@@ -55,11 +55,39 @@ if [ "${BUS_OK}" != "1" ]; then
     log "AVERR D-Bus local ne repond pas. Log daemon : $(tail -5 /var/log/dbus-local.log 2>/dev/null | paste -sd ' ' -)"
 fi
 
-log "2/5 Bluetooth (bus hote, pour BlueZ)..."
+log "2/6 Bluetooth (bus hote, pour BlueZ)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
     || DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" hciconfig hci0 up 2>/dev/null || true
 
-log "3/5 Serveur IPP (bus local)..."
+log "3/6 Certificat TLS pour AirPrint (ipps)..."
+# pappl/CUPS cherche le certificat dans /etc/cups/ssl/<hostname>.crt/.key
+# (sans lui : "Unable to encrypt connection" et l iPhone abandonne)
+mkdir -p /etc/cups/ssl
+CN1="$(hostname).local"
+CN2="$(hostname)"
+TLS_OK=0
+for CN in "${CN1}" "${CN2}"; do
+    if [ -f "/etc/cups/ssl/${CN}.crt" ] && [ -f "/etc/cups/ssl/${CN}.key" ]; then
+        log "Certificat TLS deja present pour ${CN}"
+        TLS_OK=1
+        continue
+    fi
+    if openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+        -keyout "/etc/cups/ssl/${CN}.key" -out "/etc/cups/ssl/${CN}.crt" \
+        -subj "/CN=${CN}" \
+        -addext "subjectAltName=DNS:${CN},DNS:localhost,IP:127.0.0.1" >/tmp/openssl.log 2>&1; then
+        chmod 600 "/etc/cups/ssl/${CN}.key"
+        log "Certificat TLS genere : /etc/cups/ssl/${CN}.crt"
+        TLS_OK=1
+    else
+        log "AVERR openssl pour ${CN} : $(tail -2 /tmp/openssl.log 2>/dev/null | paste -sd ' ' -)"
+    fi
+done
+if [ "${TLS_OK}" != "1" ]; then
+    log "AVERR aucun certificat TLS genere"
+fi
+
+log "4/6 Serveur IPP (bus local)..."
 if [ "${DEBUG}" = "true" ]; then
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup phomemo-printer-app server -o log-file=- -o log-level=debug > /var/log/printer-app.log 2>&1 &
 else
@@ -68,9 +96,8 @@ fi
 SERVER_PID=$!
 sleep 5
 
-# --- Creation de l imprimante puis ecriture du service statique AVANT Avahi ---
-PRINTER_NAME_U="$(echo "${PRINTER_NAME}" | tr ' ' '_')"
-mkdir -p /etc/avahi/services
+# Creation de l imprimante avant le demarrage d Avahi (pappl reessaie l enregistrement
+# DNS-SD tant qu Avahi n est pas pret, puis l annonce avec ses sous-types AirPrint)
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
     DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
@@ -79,43 +106,8 @@ if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
 else
     log "AVERR printer_mac non defini dans les options de l app."
 fi
-PORT=$(ss -tlnp 2>/dev/null | grep phomemo-printer-app | head -1 | sed -n 's/.*:\([0-9][0-9]*\) .*/\1/p')
-[ -z "${PORT}" ] && PORT=631
-IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-cat > /etc/avahi/services/airprint-phomemo.service <<EOF
-<?xml version="1.0" standalone='no'?>
-<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
-<service-group>
-  <name>Phomemo M08F</name>
-  <service>
-    <type>_ipp._tcp</type>
-    <subtype>_universal._sub._ipp._tcp</subtype>
-    <port>${PORT}</port>
-    <txt-record>rp=ipp/print/${PRINTER_NAME_U}</txt-record>
-    <txt-record>ty=Phomemo M08F</txt-record>
-    <txt-record>note=Phomemo M08F AirPrint</txt-record>
-    <txt-record>pdl=application/pdf,image/jpeg,image/pwg-raster,image/urf</txt-record>
-    <txt-record>URF=CP1,PWG1</txt-record>
-    <txt-record>adminurl=http://${IP}:${PORT}/</txt-record>
-    <txt-record>qtotal=1</txt-record>
-    <txt-record>txtvers=1</txt-record>
-  </service>
-  <service>
-    <type>_ipps._tcp</type>
-    <subtype>_universal._sub._ipps._tcp</subtype>
-    <port>${PORT}</port>
-    <txt-record>rp=ipp/print/${PRINTER_NAME_U}</txt-record>
-    <txt-record>ty=Phomemo M08F</txt-record>
-    <txt-record>pdl=application/pdf,image/jpeg,image/pwg-raster,image/urf</txt-record>
-    <txt-record>URF=CP1,PWG1</txt-record>
-    <txt-record>qtotal=1</txt-record>
-    <txt-record>txtvers=1</txt-record>
-  </service>
-</service-group>
-EOF
-log "Service AirPrint statique ecrit (port ${PORT}, ip ${IP}) avant demarrage Avahi."
 
-log "4/5 Avahi (bus local, charge /etc/avahi/services au demarrage)..."
+log "5/6 Avahi (bus local)..."
 sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
 AVAHI_OK=0
 for attempt in 1 2 3; do
@@ -132,17 +124,16 @@ for attempt in 1 2 3; do
     log "AVERR Avahi tentative ${attempt} : $(tail -3 /var/log/avahi.log 2>/dev/null | paste -sd ' ' -)"
 done
 if [ "${AVAHI_OK}" = "1" ]; then
-    log "Avahi OK. Fichiers de service charges : $(grep -c 'Loading service file' /var/log/avahi.log 2>/dev/null)"
-    grep 'Loading service file' /var/log/avahi.log 2>/dev/null | sed 's/^/[phomemo-m08f] avahi> /' || true
+    log "Avahi OK"
 else
     log "AVERR Avahi ne demarre pas apres 3 tentatives."
 fi
 
-log "5/5 Bridge BLE (bus hote)..."
+log "6/6 Bridge BLE (bus hote)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" nohup phomemo-bridge server > /var/log/phomemo-bridge.log 2>&1 &
 sleep 3
 
-log "Verification annonce AirPrint..."
+log "Verification annonce AirPrint (l enregistrement pappl peut prendre ~90 s)..."
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     (
         n=0
@@ -152,15 +143,8 @@ if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
                 echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_ipp._tcp vue par Avahi, cycle ${n})"
                 break
             fi
-            if DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" timeout 6 avahi-browse -b _universal._sub._ipp._tcp 2>/dev/null | grep -qi phomemo; then
-                echo "[phomemo-m08f] Imprimante annoncee en AirPrint (_universal vue par Avahi, cycle ${n})"
-                break
-            fi
-            if [ ! -f /etc/avahi/services/airprint-phomemo.service ]; then
-                echo "[phomemo-m08f] AVERR fichier service statique absent en cycle ${n}"
-            fi
             if [ "${n}" = "2" ] || [ "${n}" = "5" ] || [ "${n}" = "10" ]; then
-                echo "[phomemo-m08f] diag (cycle ${n}) : $(tail -4 /var/log/avahi.log 2>/dev/null | paste -sd ' ' - | head -c 400)"
+                echo "[phomemo-m08f] diag (cycle ${n}) : $(grep -iE 'register|dns' /var/log/printer-app.log 2>/dev/null | tail -2 | paste -sd ' ' - | head -c 300)"
             fi
             sleep 15
         done
