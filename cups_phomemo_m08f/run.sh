@@ -12,16 +12,6 @@ log() { echo "[phomemo-m08f] $*"; }
 log "1/5 D-Bus local (pour Avahi + serveur IPP)..."
 mkdir -p /var/run/dbus-local /var/run/avahi-daemon
 rm -f /var/run/dbus-local/socket /var/run/avahi-daemon/pid
-# Autoriser root a posseder le nom Avahi (dans le conteneur, avahi tourne en root)
-cat > /etc/dbus-1/system.d/00-avahi-root.conf <<'EOF'
-<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <policy user="root">
-    <allow own="org.freedesktop.Avahi"/>
-  </policy>
-</busconfig>
-EOF
 # Config systeme standard de Debian (politiques incluses), socket deplace
 cp /usr/share/dbus-1/system.conf /etc/dbus-1/local-system.conf
 sed -i 's|<listen>.*</listen>|<listen>unix:path=/var/run/dbus-local/socket</listen>|' /etc/dbus-1/local-system.conf
@@ -44,12 +34,15 @@ log "2/5 Bluetooth (bus hote, pour BlueZ)..."
 DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" bluetoothctl power on 2>/dev/null \
     || DBUS_SYSTEM_BUS_ADDRESS="${HOST_BUS}" hciconfig hci0 up 2>/dev/null || true
 
-log "3/5 Avahi (bus local, annonce AirPrint)..."
+log "3/5 Avahi (bus local, utilisateur dedie avahi)..."
 sed -i 's/^use-ipv6=yes/use-ipv6=no/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
-DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup avahi-daemon > /var/log/avahi.log 2>&1 &
+rm -f /var/log/avahi.log
+chown avahi:avahi /var/run/avahi-daemon /var/log 2>/dev/null || true
+touch /var/log/avahi.log && chown avahi:avahi /var/log/avahi.log
+DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" nohup sudo -u avahi avahi-daemon > /var/log/avahi.log 2>&1 &
 sleep 2
 if grep -q "Server startup complete" /var/log/avahi.log 2>/dev/null; then
-    log "Avahi OK"
+    log "Avahi OK (utilisateur avahi)"
 else
     log "AVERR Avahi ne demarre pas : $(tail -5 /var/log/avahi.log 2>/dev/null | tr '\n' ' ')"
 fi
