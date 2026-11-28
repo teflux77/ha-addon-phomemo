@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.19"
+log "Version 0.2.20"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -97,6 +97,7 @@ sleep 5
 log "Creation/verification imprimante (veritable signature AirPrint)..."
 if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
     MAC_DASHES=$(echo "${PRINTER_MAC}" | tr ':' '-')
+PRINTER_NAME_U="$(echo "${PRINTER_NAME}" | tr ' ' '_')"
     (
         n=0
         while true; do
@@ -111,6 +112,47 @@ if [ -n "${PRINTER_MAC}" ] && [ "${PRINTER_MAC}" != "null" ]; then
             fi
             DBUS_SYSTEM_BUS_ADDRESS="${LOCAL_BUS}" phomemo-printer-app add -d "${PRINTER_NAME}" -m m08f \
                 -v "phomemo://${MAC_DASHES}?model=m08f" > /tmp/add.log 2>&1 || true
+            # Publication statique AirPrint via fichier de service Avahi
+            # (le pappl installe n enregistre pas le DNS-SD de l imprimante creee a chaud)
+            if [ ! -f /etc/avahi/services/airprint-phomemo.service ]; then
+                PORT=$(ss -tlnp 2>/dev/null | grep phomemo-printer-app | head -1 | sed -n 's/.*:\([0-9][0-9]*\) .*/\1/p')
+                [ -z "${PORT}" ] && PORT=631
+                IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+                mkdir -p /etc/avahi/services
+                cat > /etc/avahi/services/airprint-phomemo.service <<EOF
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-legal="true">Phomemo M08F</name>
+  <service>
+    <type>_ipp._tcp</type>
+    <subtype-name>_universal._sub._ipp._tcp</subtype-name>
+    <port>${PORT}</port>
+    <txt-record>rp=ipp/print/${PRINTER_NAME_U}</txt-record>
+    <txt-record>ty=Phomemo M08F</txt-record>
+    <txt-record>note=Phomemo M08F AirPrint</txt-record>
+    <txt-record>pdl=application/pdf,image/jpeg,image/pwg-raster,image/urf</txt-record>
+    <txt-record>URF=CP1,PWG1</txt-record>
+    <txt-record>adminurl=http://${IP}:${PORT}/</txt-record>
+    <txt-record>qtotal=1</txt-record>
+    <txt-record>txtvers=1</txt-record>
+  </service>
+  <service>
+    <type>_ipps._tcp</type>
+    <subtype-name>_universal._sub._ipps._tcp</subtype-name>
+    <port>${PORT}</port>
+    <txt-record>rp=ipp/print/${PRINTER_NAME_U}</txt-record>
+    <txt-record>ty=Phomemo M08F</txt-record>
+    <txt-record>pdl=application/pdf,image/jpeg,image/pwg-raster,image/urf</txt-record>
+    <txt-record>URF=CP1,PWG1</txt-record>
+    <txt-record>qtotal=1</txt-record>
+    <txt-record>txtvers=1</txt-record>
+  </service>
+</service-group>
+EOF
+                echo "[phomemo-m08f] Service AirPrint statique publie : port ${PORT}, ip ${IP}"
+                killall -HUP avahi-daemon 2>/dev/null || true
+            fi
             if [ "${n}" = "1" ] || [ "${n}" = "3" ] || [ "${n}" = "6" ]; then
                 echo "[phomemo-m08f] add (cycle ${n}) : $(tail -2 /tmp/add.log 2>/dev/null | paste -sd ' ' - | head -c 300)"
                 echo "[phomemo-m08f] serveur (cycle ${n}) : $(grep -iE 'unable|error|dnssd|dns-sd|register|printer' /var/log/printer-app.log 2>/dev/null | tail -4 | paste -sd ' ' - | head -c 400)"
