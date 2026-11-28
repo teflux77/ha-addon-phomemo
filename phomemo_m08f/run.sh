@@ -3,7 +3,7 @@ set -e
 
 log() { echo "[phomemo-m08f] $*"; }
 
-log "Version 0.2.33"
+log "Version 0.2.34"
 
 PRINTER_MAC="$(jq -r '.printer_mac' /data/options.json)"
 PRINTER_NAME="$(jq -r '.printer_name' /data/options.json)"
@@ -161,6 +161,8 @@ server {
         deny all;
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host \$host;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header Content-Security-Policy;
         proxy_redirect / ${INGRESS_ENTRY}/;
         sub_filter 'href="/' 'href="${INGRESS_ENTRY}/';
         sub_filter 'src="/' 'src="${INGRESS_ENTRY}/';
