@@ -1,14 +1,13 @@
-name: CUPS AirPrint Phomemo M08F
-version: "0.1.2"
+name: Phomemo M08F AirPrint
+version: "0.2.0"
 slug: cups_phomemo_m08f
-description: Relais Bluetooth LE vers AirPrint pour le Phomemo M08F (CUPS + Avahi)
+description: Pont IPP/AirPrint pour l'imprimante thermique Phomemo M08F (phomemo-driver, BLE)
 url: https://github.com/PassionateBytes/phomemo-driver
 arch:
   - amd64
 startup: services
 boot: auto
 init: false
-hassio_api: true
 host_dbus: true
 host_network: true
 privileged:
@@ -19,10 +18,8 @@ map:
 options:
   printer_mac: "60:6E:41:F3:77:C7"
   printer_name: "Phomemo M08F"
-  cups_password: "print"
   debug: true
 schema:
   printer_mac: str
   printer_name: str
-  cups_password: str
   debug: bool
