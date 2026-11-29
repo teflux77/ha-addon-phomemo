@@ -1,5 +1,11 @@
 # Journal des modifications — Phomemo M08F AirPrint
 
+## 0.2.48
+
+- **Corrigé : erreur IPP `0x040b` « The "which-jobs" value 'pending' is not supported »** — pappl n'accepte que les valeurs `not-completed`, `completed` et `all` pour l'attribut `which-jobs` de Get-Jobs. Le collecteur utilisait `pending`, ce qui interrompait chaque cycle de collecte juste avant la publication des capteurs. Il demande désormais la file d'attente avec `not-completed` : les 4 capteurs (`sensor.phomemo_m08f_jobs_total`, `sensor.phomemo_m08f_pages_total`, `sensor.phomemo_m08f_queue_pending`, `sensor.phomemo_m08f_watchdog_restarts`) apparaissent enfin dans Home Assistant.
+- Tout le code, les commentaires et les messages de journal de l'add-on sont désormais en anglais (les libellés des capteurs dans Home Assistant restent en français).
+
+
 ## 0.2.47
 
 - **Corrigé : le collecteur de métriques IPP recevait « HTTP 400 Bad Request » de pappl sur toutes ses requêtes** (jobs, pages, file d'attente, watchdog). Cause : la longueur de valeur des attributs IPP était encodée sur 4 octets au lieu des 2 octets prévus par la norme RFC 8010 ; pappl/libcups lisait alors une valeur vide suivie d'un octet nul interprété comme un tag de groupe (« IPP read error (Invalid group tag.) »). Correction vérifiée contre le RFC 8010, le parseur libcups et le client pyipp qui fonctionne déjà sur cette installation ; testée de bout en bout avec un serveur mock qui parse réellement les requêtes IPP.

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Collecteur de metriques IPP pappl -> entites Home Assistant.
+"""IPP metrics collector (pappl) -> Home Assistant entities.
 
-Interroge le serveur pappl en local via IPP (Get-Printer-Attributes et
-Get-Jobs), accumulate des compteurs persistants dans /data/stats.json
-(les jobs pappl sont perdus au redemarrage du conteneur : on somme les
-deltas de chaque session) et publie via l API Supervisor :
+Polls the local pappl server over IPP (Get-Printer-Attributes and
+Get-Jobs), keeps persistent counters in /data/stats.json (pappl job
+history is lost when the container restarts, so each session's delta is
+accumulated) and publishes them through the Supervisor API:
 
-  sensor.phomemo_m08f_jobs_total         travaux termines avec succes
-  sensor.phomemo_m08f_pages_total        pages imprimees
-  sensor.phomemo_m08f_queue_pending      jobs en attente / en cours
-  sensor.phomemo_m08f_watchdog_restarts  kills du watchdog interne
+  sensor.phomemo_m08f_jobs_total         successfully completed jobs
+  sensor.phomemo_m08f_pages_total        printed pages
+  sensor.phomemo_m08f_queue_pending      pending / active jobs
+  sensor.phomemo_m08f_watchdog_restarts  internal watchdog kills
 
-Aucune dependance externe : stdlib uniquement. Ne touche pas au port BLE.
+Standard library only, no external dependency. Never touches the BLE
+stack (ble-monitor.sh owns it).
 """
 import json
 import os
@@ -19,13 +20,13 @@ import struct
 import sys
 import time
 import socket
-import urllib.request  # poussees capteurs HA uniquement
+import urllib.request  # used only to push HA entities
 
 PAPPL_HOST = "127.0.0.1"
 PAPPL_PORT = 8000
 PRINTER_NAME = sys.argv[1] if len(sys.argv) > 1 else "Phomemo M08F"
-# pappl construit le chemin IPP a partir du nom sanitarise : rp=ipp/print/<Nom>
-# (confirme par le TXT mDNS "rp=ipp/print/Phomemo_M08F" annonce sur le LAN).
+# pappl builds the IPP path from the sanitized printer name: rp=ipp/print/<Name>
+# (confirmed by the "rp=ipp/print/Phomemo_M08F" TXT record announced on the LAN).
 CANDIDATE_PATHS = [
     "ipp/print/" + PRINTER_NAME.replace(" ", "_"),
     "ipp/print",
@@ -37,10 +38,10 @@ STATS_FILE = "/data/stats.json"
 WATCHDOG_FILE = "/data/stats/watchdog_restarts"
 POLL_SECONDS = 30
 
-# Tags IPP (RFC 8010). TAG_OP_GROUP ouvre le groupe operation-attributes,
-# TAG_END ferme le message ; les VT_* sont des value-tags d attributs.
-TAG_END = 0x03      # delimiter : fin du message
-TAG_OP_GROUP = 0x01 # delimiter : groupe operation-attributes
+# IPP tags (RFC 8010). TAG_OP_GROUP opens the operation-attributes group,
+# TAG_END closes the message; the VT_* constants are attribute value-tags.
+TAG_END = 0x03       # delimiter: end of message
+TAG_OP_GROUP = 0x01  # delimiter: operation-attributes group
 VT_INTEGER = 0x21
 VT_ENUM = 0x23
 VT_KEYWORD = 0x44
@@ -65,40 +66,40 @@ def log(msg):
 
 
 def _attr(tag, name, value):
-    """Encode un attribut IPP selon RFC 8010 par. 3.1.5.
+    """Encode a single IPP attribute (RFC 8010 par. 3.1.5).
 
-    Format : value-tag (1 octet) + name-length (2 octets) + name +
-    value-length (2 octets) + value.
+    Layout: value-tag (1 byte) + name-length (2 bytes) + name +
+    value-length (2 bytes) + value.
 
-    NOTE : la longueur de valeur est sur 2 octets, pas 4. C est le bug
-    corrigé en 0.2.47 : encodee sur 4 octets, libcups/pappl lisait une
-    valeur vide puis un octet nul comme tag de groupe -> IPP read error
-    (Invalid group tag.) -> HTTP 400 sur toutes les requetes.
+    NOTE: the value length is 2 bytes, not 4. Encoding it on 4 bytes was
+    the bug fixed in 0.2.47: libcups/pappl then read an empty value
+    followed by a NUL byte interpreted as a group tag -> "IPP read error
+    (Invalid group tag.)" -> HTTP 400 on every request.
     """
     if isinstance(value, str):
         value = value.encode("utf-8")
     name = name.encode("utf-8")
     return (
         struct.pack(">B", tag)           # value-tag
-        + struct.pack(">H", len(name))    # name-length (2 octets)
+        + struct.pack(">H", len(name))    # name-length (2 bytes)
         + name
-        + struct.pack(">H", len(value))   # value-length (2 octets, RFC 8010)
+        + struct.pack(">H", len(value))   # value-length (2 bytes, RFC 8010)
         + value
     )
 
 
 def _int_attr(name, value):
-    """Attribut entier : valeur brute big-endian 4 octets (longueur encodee
-    par _attr)."""
+    """Integer attribute: raw big-endian 4-byte value (length encoded by
+    _attr)."""
     return _attr(VT_INTEGER, name, struct.pack(">i", value))
 
 
-# Variantes d encodage IPP a essayer dans l ordre. Le client officiel pappl
-# (libcups) envoie IPP 1.1 + requesting-user-name (tag NAME 0x42) : on le
-# reproduit en premier, puis 2.0, puis 2.0 sans user-name.
-# (version IPP, requesting-user-name, header Connection). None = pas de
-# header Connection, comme curl et le client libcups de pappl. La derniere
-# variante reproduit l ancien comportement urllib ("Connection: close").
+# IPP encoding variants to try, in order. The official pappl client
+# (libcups) sends IPP 1.1 + requesting-user-name (NAME tag 0x42): we
+# reproduce that first, then 2.0, then 2.0 without the user name.
+# (IPP version, requesting-user-name, Connection header). None means no
+# Connection header, like curl and pappl's own libcups client. The last
+# variant reproduces the old urllib behaviour ("Connection: close").
 IPP_VARIANTS = [
     ((1, 1), True, None),
     ((2, 0), True, None),
@@ -109,8 +110,8 @@ IPP_VARIANTS = [
 
 
 def build_request(op, op_attrs, version=(2, 0)):
-    """Assemble un message IPP : entete 8 octets (version 2 + operation 2 +
-    request-id 4), groupe operation-attributes, attributs, TAG_END."""
+    """Assemble an IPP message: 8-byte header (version 2 + operation 2 +
+    request-id 4), operation-attributes group, attributes, TAG_END."""
     out = bytes([version[0], version[1]]) + struct.pack(">H", op) + struct.pack(">I", 1)
     out += bytes([TAG_OP_GROUP])
     out += b"".join(op_attrs)
@@ -119,7 +120,8 @@ def build_request(op, op_attrs, version=(2, 0)):
 
 
 def parse_attrs(data):
-    """Retourne une liste plate [(nom, valeur)] sur tous les groupes."""
+    """Flatten an IPP message body into a list of (name, value) pairs
+    across all groups."""
     res = []
     if len(data) < 8:
         return res
@@ -140,7 +142,7 @@ def parse_attrs(data):
         i += nlen
         if i + 2 > len(data):
             break
-        # value-length : 2 octets (RFC 8010), comme pour l encodage.
+        # value-length: 2 bytes (RFC 8010), same as when encoding.
         vlen = struct.unpack(">H", data[i : i + 2])[0]
         i += 2
         raw = data[i : i + vlen]
@@ -156,7 +158,8 @@ def parse_attrs(data):
 
 
 def _read_chunked(sock, pre):
-    """Lit un corps HTTP en Transfer-Encoding: chunked (meilleur effort)."""
+    """Read an HTTP body sent with Transfer-Encoding: chunked (best
+    effort)."""
     body = b""
     buf = pre
     try:
@@ -182,11 +185,12 @@ def _read_chunked(sock, pre):
 
 
 def ipp_post(path, body, connection=None):
-    """POST IPP sur socket brut, headers minimaux (comme curl/libcups).
+    """POST an IPP message on a raw socket, minimal HTTP headers (like
+    curl/libcups).
 
-    Retourne (data, http_code, ipp_status, status_message). Ne leve jamais
-    d exception reseau : les erreurs sont decrites dans le retour, pour que
-    la sonde puisse les journaliser telles quelles.
+    Returns (data, http_code, ipp_status, status_message). Never raises
+    a network error: errors are described in the return value so the
+    probe can log them as-is.
     """
     hdr = "POST /%s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/ipp\r\nContent-Length: %d\r\n" % (
         path, PAPPL_HOST, PAPPL_PORT, len(body))
@@ -203,7 +207,7 @@ def ipp_post(path, body, connection=None):
         while b"\r\n\r\n" not in buf:
             chunk = sock.recv(65536)
             if not chunk:
-                return (b"", 0, 0, "reponse vide")
+                return (b"", 0, 0, "empty response")
             buf += chunk
         head, rest = buf.split(b"\r\n\r\n", 1)
         lines = head.split(b"\r\n")
@@ -211,7 +215,7 @@ def ipp_post(path, body, connection=None):
         try:
             http_code = int(parts[1])
         except (ValueError, IndexError):
-            return (b"", 0, 0, "ligne de statut inattendue : %r" % lines[0])
+            return (b"", 0, 0, "unexpected status line: %r" % lines[0])
         headers = {}
         for l in lines[1:]:
             k, _, v = l.partition(b":")
@@ -251,7 +255,7 @@ VT_NAME = 0x42
 
 
 def _base_attrs(path, variant):
-    """Attributs operationnels standards (charset, langue, uri [+ user])."""
+    """Standard operation attributes (charset, language, uri [+ user])."""
     version, with_user = variant[0], variant[1]
     attrs = [
         _attr(VT_CHARSET, "attributes-charset", "utf-8"),
@@ -286,6 +290,8 @@ def get_printer_attributes(path, variant):
 
 
 def get_jobs(path, which, variant):
+    """Get-Jobs. pappl only supports which-jobs = "not-completed",
+    "completed" or "all" (anything else is rejected with IPP 0x040b)."""
     version = variant[0]
     attrs = _base_attrs(path, variant)
     attrs.append(_attr(VT_KEYWORD, "which-jobs", which))
@@ -310,7 +316,7 @@ def get_jobs(path, which, variant):
 
 
 def discover_endpoint():
-    """Essaye variantes x chemins, retourne (path, variant) ou (None, None)."""
+    """Try variants x paths, returns (path, variant) or (None, None)."""
     for p in CANDIDATE_PATHS:
         for variant in IPP_VARIANTS:
             version, with_user, connection = variant
@@ -319,13 +325,13 @@ def discover_endpoint():
                 return (p, variant)
             except Exception as e:
                 log(
-                    "Sonde IPP /%s v%d.%d%s %s : %s"
+                    "IPP probe /%s v%d.%d%s %s : %s"
                     % (
-                        p or "(racine)",
+                        p or "(root)",
                         version[0],
                         version[1],
                         "+user" if with_user else "",
-                        connection or "sans-connection",
+                        connection or "no-connection",
                         e,
                     )
                 )
@@ -347,7 +353,7 @@ def save_stats(stats):
         with open(STATS_FILE, "w") as f:
             json.dump(stats, f)
     except Exception as e:
-        log("AVERR ecriture %s : %s" % (STATS_FILE, e))
+        log("ERROR writing %s : %s" % (STATS_FILE, e))
 
 
 def read_watchdog_restarts():
@@ -359,6 +365,8 @@ def read_watchdog_restarts():
 
 
 def push_state(entity, state, attributes):
+    """Push an entity state through the Supervisor HTTP API (same
+    pattern as ble-monitor.sh)."""
     token = os.environ.get("SUPERVISOR_TOKEN", "")
     if not token:
         return False
@@ -382,14 +390,14 @@ def push_state(entity, state, attributes):
         except Exception as e:
             last = e
         time.sleep(2)
-    log("AVERR publication %s : %s" % (entity, last))
+    log("ERROR publishing %s : %s" % (entity, last))
     return False
 
 
 def accumulate(stats, cur):
-    """Ajoute le delta de la session courante aux compteurs persistants."""
+    """Add the current session's delta to the persistent counters."""
     if cur["completed"] < stats.get("session_completed", 0):
-        # pappl a ete relance dans la meme vie du conteneur : repart de zero.
+        # pappl was restarted within the container's lifetime: start over.
         stats["session_completed"] = 0
         stats["session_canceled"] = 0
         stats["session_aborted"] = 0
@@ -406,7 +414,7 @@ def accumulate(stats, cur):
 
 
 def main():
-    log("Collecteur de metriques IPP demarre (sonde locale pappl:%d, imprimante %s)" % (PAPPL_PORT, PRINTER_NAME))
+    log("IPP metrics collector started (local pappl probe on port %d, printer %s)" % (PAPPL_PORT, PRINTER_NAME))
     path = None
     variant = None
     stats = load_stats()
@@ -421,18 +429,19 @@ def main():
                     time.sleep(POLL_SECONDS)
                     continue
                 log(
-                    "Endpoint IPP pappl : /%s (IPP %d.%d%s, connection %s)"
+                    "pappl IPP endpoint: /%s (IPP %d.%d%s, connection %s)"
                     % (
                         path,
                         variant[0][0],
                         variant[0][1],
                         "+user" if variant[1] else "",
-                        variant[2] or "sans",
+                        variant[2] or "none",
                     )
                 )
             pr = get_printer_attributes(path, variant)
+            # pappl only supports which-jobs "completed" and "not-completed".
             done = get_jobs(path, "completed", variant)
-            pend = get_jobs(path, "pending", variant)
+            pend = get_jobs(path, "not-completed", variant)
 
             cur = {
                 "completed": 0,
@@ -507,7 +516,7 @@ def main():
             )
             if first:
                 log(
-                    "Metriques : %d travaux ok / %d annules / %d interrompus, %d pages, %d en file (imprimante %s)"
+                    "Metrics: %d jobs ok / %d canceled / %d aborted, %d pages, %d queued (printer %s)"
                     % (
                         stats["jobs_completed"],
                         stats["jobs_canceled"],
@@ -522,12 +531,12 @@ def main():
             beats += 1
             if beats % 20 == 0:
                 log(
-                    "Metriques (heartbeat) : endpoint /%s, %d pages, %d travaux, %d en file"
+                    "Metrics (heartbeat): endpoint /%s, %d pages, %d jobs, %d queued"
                     % (path, stats["pages"], stats["jobs_completed"], pending_now)
                 )
         except Exception as e:
             if str(e) != last_err:
-                log("AVERR collecteur metriques : %s" % e)
+                log("ERROR metrics collector: %s" % e)
                 last_err = str(e)
         time.sleep(POLL_SECONDS)
 
