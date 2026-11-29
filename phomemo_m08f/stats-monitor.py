@@ -37,8 +37,10 @@ STATS_FILE = "/data/stats.json"
 WATCHDOG_FILE = "/data/stats/watchdog_restarts"
 POLL_SECONDS = 30
 
-TAG_END = 0x03
-TAG_OP_GROUP = 0x01
+# Tags IPP (RFC 8010). TAG_OP_GROUP ouvre le groupe operation-attributes,
+# TAG_END ferme le message ; les VT_* sont des value-tags d attributs.
+TAG_END = 0x03      # delimiter : fin du message
+TAG_OP_GROUP = 0x01 # delimiter : groupe operation-attributes
 VT_INTEGER = 0x21
 VT_ENUM = 0x23
 VT_KEYWORD = 0x44
@@ -63,19 +65,31 @@ def log(msg):
 
 
 def _attr(tag, name, value):
+    """Encode un attribut IPP selon RFC 8010 par. 3.1.5.
+
+    Format : value-tag (1 octet) + name-length (2 octets) + name +
+    value-length (2 octets) + value.
+
+    NOTE : la longueur de valeur est sur 2 octets, pas 4. C est le bug
+    corrigé en 0.2.47 : encodee sur 4 octets, libcups/pappl lisait une
+    valeur vide puis un octet nul comme tag de groupe -> IPP read error
+    (Invalid group tag.) -> HTTP 400 sur toutes les requetes.
+    """
     if isinstance(value, str):
         value = value.encode("utf-8")
     name = name.encode("utf-8")
     return (
-        struct.pack(">B", tag)
-        + struct.pack(">H", len(name))
+        struct.pack(">B", tag)           # value-tag
+        + struct.pack(">H", len(name))    # name-length (2 octets)
         + name
-        + struct.pack(">I", len(value))
+        + struct.pack(">H", len(value))   # value-length (2 octets, RFC 8010)
         + value
     )
 
 
 def _int_attr(name, value):
+    """Attribut entier : valeur brute big-endian 4 octets (longueur encodee
+    par _attr)."""
     return _attr(VT_INTEGER, name, struct.pack(">i", value))
 
 
@@ -95,6 +109,8 @@ IPP_VARIANTS = [
 
 
 def build_request(op, op_attrs, version=(2, 0)):
+    """Assemble un message IPP : entete 8 octets (version 2 + operation 2 +
+    request-id 4), groupe operation-attributes, attributs, TAG_END."""
     out = bytes([version[0], version[1]]) + struct.pack(">H", op) + struct.pack(">I", 1)
     out += bytes([TAG_OP_GROUP])
     out += b"".join(op_attrs)
@@ -122,10 +138,11 @@ def parse_attrs(data):
         i += 2
         name = data[i : i + nlen].decode("utf-8", "replace")
         i += nlen
-        if i + 4 > len(data):
+        if i + 2 > len(data):
             break
-        vlen = struct.unpack(">I", data[i : i + 4])[0]
-        i += 4
+        # value-length : 2 octets (RFC 8010), comme pour l encodage.
+        vlen = struct.unpack(">H", data[i : i + 2])[0]
+        i += 2
         raw = data[i : i + vlen]
         i += vlen
         if tag in (VT_INTEGER, VT_ENUM):
