@@ -1,5 +1,5 @@
 name: Phomemo M08F AirPrint
-version: "0.2.48"
+version: "0.2.49"
 slug: phomemo_m08f
 description: IPP/AirPrint bridge for the Phomemo M08F thermal label printer (phomemo-driver, BLE)
 url: https://github.com/PassionateBytes/phomemo-driver

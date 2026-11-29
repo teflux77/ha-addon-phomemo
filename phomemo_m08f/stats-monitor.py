@@ -94,6 +94,23 @@ def _int_attr(name, value):
     return _attr(VT_INTEGER, name, struct.pack(">i", value))
 
 
+def _attr_list(name, values):
+    """Multi-valued attribute, RFC 8010 3.1.9 additional-value syntax.
+
+    The first value carries the attribute name; the following ones repeat
+    it with an EMPTY name (name-length 0), which libcups merges into the
+    current attribute. Sending one NAMED attribute per value instead keeps
+    them as separate attributes on the wire, and pappl/libcups then only
+    honours the FIRST one in ippCreateRequestedArray(): Get-Jobs answered
+    with job-id but no job-state / job-impressions-completed, so every
+    counter stayed at 0 (bug fixed in 0.2.49).
+    """
+    out = b""
+    for i, value in enumerate(values):
+        out += _attr(VT_KEYWORD, name if i == 0 else "", value)
+    return out
+
+
 # IPP encoding variants to try, in order. The official pappl client
 # (libcups) sends IPP 1.1 + requesting-user-name (NAME tag 0x42): we
 # reproduce that first, then 2.0, then 2.0 without the user name.
@@ -278,8 +295,10 @@ def _check(data, http_code, ipp_status, msg):
 def get_printer_attributes(path, variant):
     version = variant[0]
     attrs = _base_attrs(path, variant)
-    for v in ("printer-state", "queued-job-count", "printer-up-time"):
-        attrs.append(_attr(VT_KEYWORD, "requested-attributes", v))
+    # One multi-valued attribute (RFC 8010): first value named, the
+    # others with an empty name, otherwise pappl only honours the first.
+    attrs.append(_attr_list("requested-attributes",
+                            ("printer-state", "queued-job-count", "printer-up-time")))
     data, http_code, ipp_status, msg = ipp_post(
         path, build_request(0x000B, attrs, version), variant[2]
     )
@@ -296,8 +315,10 @@ def get_jobs(path, which, variant):
     attrs = _base_attrs(path, variant)
     attrs.append(_attr(VT_KEYWORD, "which-jobs", which))
     attrs.append(_int_attr("limit", 1000))
-    for v in ("job-id", "job-state", "job-impressions-completed"):
-        attrs.append(_attr(VT_KEYWORD, "requested-attributes", v))
+    # One multi-valued attribute (RFC 8010): without this pappl answers
+    # Get-Jobs with job-id only (no job-state, no job-impressions-completed).
+    attrs.append(_attr_list("requested-attributes",
+                            ("job-id", "job-state", "job-impressions-completed")))
     data, http_code, ipp_status, msg = ipp_post(
         path, build_request(0x000A, attrs, version), variant[2]
     )

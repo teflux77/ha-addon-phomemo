@@ -1,5 +1,11 @@
 # Journal des modifications — Phomemo M08F AirPrint
 
+## 0.2.49
+
+- **Corrigé : les compteurs restaient bloqués à 0 malgré des impressions AirPrint réussies.** Le collecteur demandait `requested-attributes` (`job-id`, `job-state`, `job-impressions-completed`) en trois attributs IPP séparés portant chacun le nom complet ; libcups les gardait comme trois attributs distincts et pappl n'en honorait que le premier (`ippCreateRequestedArray`), donc Get-Jobs répondait `job-id` sans `job-state` ni `job-impressions-completed`. Correctif vérifié dans les sources libcups (`ipp_read_io`) et pappl (`ipp_get_jobs`) : l'attribut est désormais encodé en une seule valeur multi-attributs conforme au RFC 8010 (première valeur nommée, suivantes à nom vide, syntaxe « additional value »). Les compteurs s'incrémentent enfin à chaque impression.
+- Même correction appliquée à Get-Printer-Attributes (`printer-state`, `queued-job-count`, `printer-up-time`), qui ne renvoyait que `printer-state` par chance d'ordre.
+- Note : l'historique des travaux pappl vit en mémoire dans le conteneur ; la mise à jour vers 0.2.49 l'efface, les compteurs démarrent donc à 0 à partir de cette version.
+
 ## 0.2.48
 
 - **Corrigé : erreur IPP `0x040b` « The "which-jobs" value 'pending' is not supported »** — pappl n'accepte que les valeurs `not-completed`, `completed` et `all` pour l'attribut `which-jobs` de Get-Jobs. Le collecteur utilisait `pending`, ce qui interrompait chaque cycle de collecte juste avant la publication des capteurs. Il demande désormais la file d'attente avec `not-completed` : les 4 capteurs (`sensor.phomemo_m08f_jobs_total`, `sensor.phomemo_m08f_pages_total`, `sensor.phomemo_m08f_queue_pending`, `sensor.phomemo_m08f_watchdog_restarts`) apparaissent enfin dans Home Assistant.
